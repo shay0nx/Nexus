@@ -1,0 +1,55 @@
+// Package protocol defines shared wire-level JSON DTOs and endpoint path constants
+// exchanged between NEXUS Storage Nodes, the Coordinator, and Clients.
+package protocol
+
+import "time"
+
+const (
+	// PathNodesRegister is the Coordinator endpoint where Storage Nodes register on startup.
+	PathNodesRegister = "/nodes/register"
+	// PathNodesHeartbeat is the Coordinator endpoint where Storage Nodes send periodic heartbeats.
+	PathNodesHeartbeat = "/nodes/heartbeat"
+)
+
+// RegisterNodeRequest is sent by a Storage Node to announce itself to the Coordinator.
+type RegisterNodeRequest struct {
+	NodeID     string `json:"nodeId"`
+	Address    string `json:"address"`
+	FreeBytes  uint64 `json:"freeBytes"`
+	ChunkCount int    `json:"chunkCount"`
+}
+
+// HeartbeatRequest is sent periodically by a Storage Node to report liveness and capacity.
+type HeartbeatRequest struct {
+	NodeID     string    `json:"nodeId"`
+	FreeBytes  uint64    `json:"freeBytes"`
+	ChunkCount int       `json:"chunkCount"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
+// ReplicateRequest instructs a Storage Node to pull a chunk directly from another Storage Node.
+type ReplicateRequest struct {
+	ChunkHash string `json:"chunkHash"`
+	SourceURL string `json:"sourceUrl"`
+}
+
+// ReplicateResponse reports the outcome of a Coordinator-triggered chunk replication request.
+type ReplicateResponse struct {
+	Status    string `json:"status"`
+	ChunkHash string `json:"chunkHash"`
+	Bytes     int64  `json:"bytes"`
+}
+
+// HealthResponse reports a Storage Node's liveness, available disk space, and stored chunk count.
+type HealthResponse struct {
+	NodeID     string    `json:"nodeId"`
+	Status     string    `json:"status"`
+	FreeBytes  uint64    `json:"freeBytes"`
+	ChunkCount int       `json:"chunkCount"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
+// ErrorResponse is the standard JSON error payload returned by NEXUS HTTP endpoints.
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
