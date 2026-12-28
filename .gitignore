@@ -1,0 +1,17 @@
+# Compiled binaries
+/bin/
+/coordinator
+/storagenode
+/client
+*.exe
+*.out
+*.test
+
+# SQLite databases
+*.db
+*.db-shm
+*.db-wal
+
+# Local Storage Node chunk directories
+data/
+chunks/
