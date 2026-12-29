@@ -10,6 +10,7 @@ const (
 	PathFilesAllocate = "/files/allocate"
 	PathFilesCommit   = "/files/commit"
 	PathStatus        = "/status"
+	PathDashboard     = "/dashboard"
 )
 
 // NodeInfo describes a Storage Node's current status as exposed by Coordinator endpoints.

@@ -64,6 +64,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /files/commit", h.handleCommit)
 	mux.HandleFunc("GET /files/{idHash}", h.handleLookupFile)
 	mux.HandleFunc("GET /status", h.handleStatus)
+	mux.HandleFunc("GET /dashboard", h.handleDashboard)
 }
 
 func (h *Handler) handleRegisterNode(w http.ResponseWriter, r *http.Request) {

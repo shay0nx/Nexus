@@ -126,4 +126,23 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 			t.Fatalf("got URLs %v, want [%s %s]", resp.Chunks[0].URLs, want0, want1)
 		}
 	})
+
+	t.Run("GET /dashboard serves embedded HTML view", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		ct := rec.Header().Get("Content-Type")
+		if !strings.Contains(ct, "text/html") {
+			t.Fatalf("expected Content-Type text/html, got %q", ct)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{"/status", "Storage Nodes", "Files &amp; Replicas", "H(ID)", "data-poll-ms=\"2000\""} {
+			if !strings.Contains(body, want) {
+				t.Errorf("dashboard HTML missing expected marker %q", want)
+			}
+		}
+	})
 }
