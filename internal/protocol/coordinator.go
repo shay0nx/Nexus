@@ -1,0 +1,115 @@
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+)
+
+const (
+	PathNodes         = "/nodes"
+	PathFilesAllocate = "/files/allocate"
+	PathFilesCommit   = "/files/commit"
+	PathStatus        = "/status"
+)
+
+// NodeInfo describes a Storage Node's current status as exposed by Coordinator endpoints.
+type NodeInfo struct {
+	NodeID        string    `json:"nodeId"`
+	Address       string    `json:"address"`
+	Status        string    `json:"status"`
+	FreeBytes     uint64    `json:"freeBytes"`
+	ChunkCount    int       `json:"chunkCount"`
+	LastHeartbeat time.Time `json:"lastHeartbeat"`
+	Live          bool      `json:"live"`
+}
+
+// AllocateRequest asks the Coordinator for target Storage Nodes for a new file upload.
+type AllocateRequest struct {
+	FileIDHash string `json:"fileIdHash"`
+	ChunkCount int    `json:"chunkCount"`
+}
+
+// NodeTarget identifies a Storage Node and its base URL for chunk upload.
+// Clients append /chunks/{hash} to URL when uploading encrypted chunks.
+type NodeTarget struct {
+	NodeID string `json:"nodeId"`
+	URL    string `json:"url"`
+}
+
+// ChunkPlacement lists the target Storage Nodes assigned to a single chunk index.
+type ChunkPlacement struct {
+	Index   int          `json:"index"`
+	Targets []NodeTarget `json:"targets"`
+}
+
+// AllocateResponse returns the per-chunk placement plan for a client upload.
+type AllocateResponse struct {
+	FileIDHash string           `json:"fileIdHash"`
+	Replicas   int              `json:"replicas"`
+	Chunks     []ChunkPlacement `json:"chunks"`
+}
+
+// CommitChunk records which Storage Nodes received a specific uploaded chunk.
+type CommitChunk struct {
+	Index   int      `json:"index"`
+	Hash    string   `json:"hash"`
+	NodeIDs []string `json:"nodeIds"`
+}
+
+// CommitRequest registers a file's H(ID), signed manifest, and chunk replica map after upload.
+type CommitRequest struct {
+	FileIDHash string          `json:"fileIdHash"`
+	Manifest   json.RawMessage `json:"manifest"`
+	Chunks     []CommitChunk   `json:"chunks"`
+}
+
+// CommitResponse confirms file registration and reports its initial health state.
+type CommitResponse struct {
+	FileIDHash  string `json:"fileIdHash"`
+	HealthState string `json:"healthState"`
+}
+
+// ChunkURLs provides direct Storage Node chunk download URLs for a single chunk index.
+type ChunkURLs struct {
+	Index int      `json:"index"`
+	Hash  string   `json:"hash"`
+	URLs  []string `json:"urls"`
+}
+
+// FileLookupResponse returns a file's signed manifest and live replica chunk URLs.
+type FileLookupResponse struct {
+	FileIDHash     string          `json:"fileIdHash"`
+	Manifest       json.RawMessage `json:"manifest"`
+	HealthState    string          `json:"healthState"`
+	AccessCount    int             `json:"accessCount"`
+	TargetReplicas int             `json:"targetReplicas"`
+	Chunks         []ChunkURLs     `json:"chunks"`
+}
+
+// FileStatus summarizes a file's health and replica counts for GET /status.
+type FileStatus struct {
+	FileIDHash        string `json:"fileIdHash"`
+	HealthState       string `json:"healthState"`
+	AccessCount       int    `json:"accessCount"`
+	TargetReplicas    int    `json:"targetReplicas"`
+	ChunkCount        int    `json:"chunkCount"`
+	MinLiveReplicas   int    `json:"minLiveReplicas"`
+	LiveReplicaCounts []int  `json:"liveReplicaCounts"`
+}
+
+// CacheStats reports hit/miss counters from the Coordinator's CachingMetadataProxy.
+type CacheStats struct {
+	Hits   uint64 `json:"hits"`
+	Misses uint64 `json:"misses"`
+}
+
+// StatusResponse provides a cluster-wide overview of nodes, files, and cache stats.
+type StatusResponse struct {
+	Strategy    string       `json:"strategy"`
+	MinReplicas int          `json:"minReplicas"`
+	MaxReplicas int          `json:"maxReplicas"`
+	Nodes       []NodeInfo   `json:"nodes"`
+	Files       []FileStatus `json:"files"`
+	Cache       CacheStats   `json:"cache"`
+	GeneratedAt time.Time    `json:"generatedAt"`
+}

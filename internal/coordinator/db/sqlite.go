@@ -1,0 +1,109 @@
+// Package db manages the Coordinator's SQLite database connection pool and schema migrations.
+//
+// [SADP: Singleton Pattern]
+// [SADP: SRP - Single Responsibility Principle]
+// Instance exposes a single shared *sql.DB connection pool initialized once via sync.Once,
+// using the pure-Go modernc.org/sqlite driver. Open is also provided for isolated unit tests.
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	_ "modernc.org/sqlite"
+)
+
+var (
+	dbOnce sync.Once
+	dbInst *sql.DB
+	dbErr  error
+)
+
+// [SADP: Singleton Pattern]
+// Instance returns the process-wide SQLite *sql.DB pool initialized once on the first call.
+// Subsequent calls ignore path and return the existing pool and initialization error.
+func Instance(path string) (*sql.DB, error) {
+	dbOnce.Do(func() {
+		dbInst, dbErr = Open(path)
+	})
+	return dbInst, dbErr
+}
+
+// Open opens and migrates a SQLite database at path (or ":memory:" for ephemeral tests).
+func Open(path string) (*sql.DB, error) {
+	var dsn string
+	if path == ":memory:" {
+		dsn = "file::memory:?_pragma=foreign_keys(1)"
+	} else {
+		dir := filepath.Dir(path)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("db: create directory %q: %w", dir, err)
+			}
+		}
+		dsn = "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	}
+
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("db: open sqlite: %w", err)
+	}
+
+	// SQLite serializes writes; limiting the pool to a single open connection avoids
+	// SQLITE_BUSY lock contention and keeps :memory: databases consistent across queries.
+	conn.SetMaxOpenConns(1)
+
+	if err := conn.Ping(); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("db: ping sqlite: %w", err)
+	}
+	if err := Migrate(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+const schemaSQL = `
+CREATE TABLE IF NOT EXISTS nodes (
+	node_id TEXT PRIMARY KEY,
+	address TEXT NOT NULL,
+	free_bytes INTEGER NOT NULL DEFAULT 0,
+	chunk_count INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'UP',
+	last_heartbeat INTEGER NOT NULL,
+	registered_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS files (
+	file_id_hash TEXT PRIMARY KEY,
+	manifest_json TEXT NOT NULL,
+	access_count INTEGER NOT NULL DEFAULT 0,
+	health_state TEXT NOT NULL DEFAULT 'HEALTHY',
+	target_replicas INTEGER NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chunk_locations (
+	file_id_hash TEXT NOT NULL REFERENCES files(file_id_hash) ON DELETE CASCADE,
+	chunk_index INTEGER NOT NULL,
+	chunk_hash TEXT NOT NULL,
+	node_id TEXT NOT NULL REFERENCES nodes(node_id),
+	PRIMARY KEY (file_id_hash, chunk_index, node_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunk_locations_node ON chunk_locations(node_id);
+CREATE INDEX IF NOT EXISTS idx_chunk_locations_hash ON chunk_locations(chunk_hash);
+`
+
+// Migrate applies the Coordinator SQLite schema idempotently.
+func Migrate(conn *sql.DB) error {
+	if _, err := conn.Exec(schemaSQL); err != nil {
+		return fmt.Errorf("db: migrate schema: %w", err)
+	}
+	return nil
+}

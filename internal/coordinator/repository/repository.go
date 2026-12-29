@@ -1,9 +1,442 @@
-// Package repository defines persistence abstractions and SQLite implementations for Coordinator metadata.
+// Package repository implements the Coordinator's persistence layer over SQLite.
 //
-// [SADP: DIP - Dependency Inversion Principle] (planned) Services depend on MetadataRepository rather than concrete SQLite types.
-// [SADP: OCP - Open/Closed Principle] (planned) New storage backends or proxies can be introduced without modifying service code.
-// [SADP: ISP - Interface Segregation Principle] (planned) May be split into focused reader/writer metadata interfaces as needed.
+// Layered Architecture: Handler -> Service -> Repository -> SQLite.
+// Dependencies flow strictly downward: this layer depends only on coordinator/model and database/sql.
+//
+// [SADP: ISP - Interface Segregation Principle]
+// [SADP: DIP]
+// Metadata persistence is split into focused NodeRepository and FileRepository interfaces
+// composed into MetadataRepository so services depend on abstractions rather than SQLite.
 package repository
 
-// MetadataRepository defines the contract for persisting and querying file, chunk, and node metadata.
-type MetadataRepository interface{}
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"nexus/internal/coordinator/model"
+)
+
+// [SADP: ISP - Interface Segregation Principle]
+// NodeRepository manages Storage Node registration, heartbeats, and liveness state.
+type NodeRepository interface {
+	UpsertNode(ctx context.Context, n model.Node) error
+	UpdateHeartbeat(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int, at time.Time) error
+	SetNodeStatus(ctx context.Context, nodeID string, s model.NodeStatus) error
+	GetNode(ctx context.Context, id string) (model.Node, error)
+	ListNodes(ctx context.Context) ([]model.Node, error)
+}
+
+// [SADP: ISP - Interface Segregation Principle]
+// FileRepository manages zero-knowledge file metadata, access counts, and chunk replica locations.
+type FileRepository interface {
+	SaveFile(ctx context.Context, f model.FileRecord, locs []model.ChunkLocation) error
+	GetFile(ctx context.Context, fileIDHash string) (model.FileRecord, error)
+	ListFiles(ctx context.Context) ([]model.FileRecord, error)
+	IncrementAccessCount(ctx context.Context, fileIDHash string) (int, error)
+	UpdateFileHealth(ctx context.Context, fileIDHash string, healthState string) error
+	UpdateTargetReplicas(ctx context.Context, fileIDHash string, target int) error
+	GetFileLocations(ctx context.Context, fileIDHash string) (model.FileLocations, error)
+	AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error
+	FilesOnNode(ctx context.Context, nodeID string) ([]string, error)
+}
+
+// MetadataRepository composes NodeRepository and FileRepository.
+type MetadataRepository interface {
+	NodeRepository
+	FileRepository
+}
+
+// CacheStatsProvider is optionally implemented by caching repository proxies to expose hit/miss metrics.
+type CacheStatsProvider interface {
+	CacheStats() (hits, misses uint64)
+}
+
+// [SADP: SRP - Single Responsibility Principle]
+// SQLiteMetadataRepository translates Coordinator domain operations into SQLite queries.
+type SQLiteMetadataRepository struct {
+	db *sql.DB
+}
+
+var _ MetadataRepository = (*SQLiteMetadataRepository)(nil)
+
+// NewSQLiteMetadataRepository creates a SQLite-backed MetadataRepository.
+func NewSQLiteMetadataRepository(conn *sql.DB) *SQLiteMetadataRepository {
+	return &SQLiteMetadataRepository{db: conn}
+}
+
+func (r *SQLiteMetadataRepository) UpsertNode(ctx context.Context, n model.Node) error {
+	const q = `
+INSERT INTO nodes (node_id, address, free_bytes, chunk_count, status, last_heartbeat, registered_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(node_id) DO UPDATE SET
+	address = excluded.address,
+	free_bytes = excluded.free_bytes,
+	chunk_count = excluded.chunk_count,
+	status = excluded.status,
+	last_heartbeat = excluded.last_heartbeat`
+	_, err := r.db.ExecContext(ctx, q,
+		n.ID,
+		n.Address,
+		int64(n.FreeBytes),
+		n.ChunkCount,
+		string(n.Status),
+		n.LastHeartbeat.UTC().UnixMilli(),
+		n.RegisteredAt.UTC().UnixMilli(),
+	)
+	if err != nil {
+		return fmt.Errorf("repository: upsert node %s: %w", n.ID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) UpdateHeartbeat(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int, at time.Time) error {
+	const q = `
+UPDATE nodes
+SET free_bytes = ?, chunk_count = ?, last_heartbeat = ?
+WHERE node_id = ?`
+	res, err := r.db.ExecContext(ctx, q, int64(freeBytes), chunkCount, at.UTC().UnixMilli(), nodeID)
+	if err != nil {
+		return fmt.Errorf("repository: update heartbeat %s: %w", nodeID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected heartbeat %s: %w", nodeID, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: node %s: %w", nodeID, model.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) SetNodeStatus(ctx context.Context, nodeID string, s model.NodeStatus) error {
+	const q = `UPDATE nodes SET status = ? WHERE node_id = ?`
+	res, err := r.db.ExecContext(ctx, q, string(s), nodeID)
+	if err != nil {
+		return fmt.Errorf("repository: set node status %s: %w", nodeID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected set status %s: %w", nodeID, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: node %s: %w", nodeID, model.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) GetNode(ctx context.Context, id string) (model.Node, error) {
+	const q = `
+SELECT node_id, address, free_bytes, chunk_count, status, last_heartbeat, registered_at
+FROM nodes
+WHERE node_id = ?`
+	var (
+		n         model.Node
+		freeBytes int64
+		status    string
+		lastHB    int64
+		regAt     int64
+	)
+	err := r.db.QueryRowContext(ctx, q, id).Scan(
+		&n.ID, &n.Address, &freeBytes, &n.ChunkCount, &status, &lastHB, &regAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Node{}, fmt.Errorf("repository: node %s: %w", id, model.ErrNotFound)
+		}
+		return model.Node{}, fmt.Errorf("repository: get node %s: %w", id, err)
+	}
+	n.FreeBytes = uint64(freeBytes)
+	n.Status = model.NodeStatus(status)
+	n.LastHeartbeat = time.UnixMilli(lastHB).UTC()
+	n.RegisteredAt = time.UnixMilli(regAt).UTC()
+	return n, nil
+}
+
+func (r *SQLiteMetadataRepository) ListNodes(ctx context.Context) ([]model.Node, error) {
+	const q = `
+SELECT node_id, address, free_bytes, chunk_count, status, last_heartbeat, registered_at
+FROM nodes
+ORDER BY node_id`
+	rows, err := r.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("repository: list nodes: %w", err)
+	}
+	defer rows.Close()
+
+	var nodes []model.Node
+	for rows.Next() {
+		var (
+			n         model.Node
+			freeBytes int64
+			status    string
+			lastHB    int64
+			regAt     int64
+		)
+		if err := rows.Scan(&n.ID, &n.Address, &freeBytes, &n.ChunkCount, &status, &lastHB, &regAt); err != nil {
+			return nil, fmt.Errorf("repository: scan node: %w", err)
+		}
+		n.FreeBytes = uint64(freeBytes)
+		n.Status = model.NodeStatus(status)
+		n.LastHeartbeat = time.UnixMilli(lastHB).UTC()
+		n.RegisteredAt = time.UnixMilli(regAt).UTC()
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate nodes: %w", err)
+	}
+	return nodes, nil
+}
+
+func (r *SQLiteMetadataRepository) SaveFile(ctx context.Context, f model.FileRecord, locs []model.ChunkLocation) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("repository: begin save file tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	const upsertFileSQL = `
+INSERT INTO files (file_id_hash, manifest_json, access_count, health_state, target_replicas, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(file_id_hash) DO UPDATE SET
+	manifest_json = excluded.manifest_json,
+	health_state = excluded.health_state,
+	target_replicas = excluded.target_replicas,
+	updated_at = excluded.updated_at`
+	_, err = tx.ExecContext(ctx, upsertFileSQL,
+		f.FileIDHash,
+		string(f.ManifestJSON),
+		f.AccessCount,
+		f.HealthState,
+		f.TargetReplicas,
+		f.CreatedAt.UTC().UnixMilli(),
+		f.UpdatedAt.UTC().UnixMilli(),
+	)
+	if err != nil {
+		return fmt.Errorf("repository: upsert file %s: %w", f.FileIDHash, err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chunk_locations WHERE file_id_hash = ?`, f.FileIDHash); err != nil {
+		return fmt.Errorf("repository: clear chunk locations %s: %w", f.FileIDHash, err)
+	}
+
+	const insertLocSQL = `
+INSERT OR IGNORE INTO chunk_locations (file_id_hash, chunk_index, chunk_hash, node_id)
+VALUES (?, ?, ?, ?)`
+	for _, loc := range locs {
+		if _, err := tx.ExecContext(ctx, insertLocSQL, loc.FileIDHash, loc.ChunkIndex, loc.ChunkHash, loc.NodeID); err != nil {
+			return fmt.Errorf("repository: insert chunk location (%s, %d, %s): %w", loc.FileIDHash, loc.ChunkIndex, loc.NodeID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("repository: commit save file %s: %w", f.FileIDHash, err)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) GetFile(ctx context.Context, fileIDHash string) (model.FileRecord, error) {
+	const q = `
+SELECT file_id_hash, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
+FROM files
+WHERE file_id_hash = ?`
+	var (
+		f         model.FileRecord
+		manifest  string
+		createdAt int64
+		updatedAt int64
+	)
+	err := r.db.QueryRowContext(ctx, q, fileIDHash).Scan(
+		&f.FileIDHash, &manifest, &f.AccessCount, &f.HealthState, &f.TargetReplicas, &createdAt, &updatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.FileRecord{}, fmt.Errorf("repository: file %s: %w", fileIDHash, model.ErrNotFound)
+		}
+		return model.FileRecord{}, fmt.Errorf("repository: get file %s: %w", fileIDHash, err)
+	}
+	f.ManifestJSON = []byte(manifest)
+	f.CreatedAt = time.UnixMilli(createdAt).UTC()
+	f.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	return f, nil
+}
+
+func (r *SQLiteMetadataRepository) ListFiles(ctx context.Context) ([]model.FileRecord, error) {
+	const q = `
+SELECT file_id_hash, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
+FROM files
+ORDER BY created_at ASC, file_id_hash ASC`
+	rows, err := r.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("repository: list files: %w", err)
+	}
+	defer rows.Close()
+
+	var files []model.FileRecord
+	for rows.Next() {
+		var (
+			f         model.FileRecord
+			manifest  string
+			createdAt int64
+			updatedAt int64
+		)
+		if err := rows.Scan(&f.FileIDHash, &manifest, &f.AccessCount, &f.HealthState, &f.TargetReplicas, &createdAt, &updatedAt); err != nil {
+			return nil, fmt.Errorf("repository: scan file: %w", err)
+		}
+		f.ManifestJSON = []byte(manifest)
+		f.CreatedAt = time.UnixMilli(createdAt).UTC()
+		f.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+		files = append(files, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate files: %w", err)
+	}
+	return files, nil
+}
+
+func (r *SQLiteMetadataRepository) IncrementAccessCount(ctx context.Context, fileIDHash string) (int, error) {
+	const q = `
+UPDATE files
+SET access_count = access_count + 1, updated_at = ?
+WHERE file_id_hash = ?
+RETURNING access_count`
+	var count int
+	err := r.db.QueryRowContext(ctx, q, time.Now().UTC().UnixMilli(), fileIDHash).Scan(&count)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("repository: file %s: %w", fileIDHash, model.ErrNotFound)
+		}
+		return 0, fmt.Errorf("repository: increment access count %s: %w", fileIDHash, err)
+	}
+	return count, nil
+}
+
+func (r *SQLiteMetadataRepository) UpdateFileHealth(ctx context.Context, fileIDHash string, healthState string) error {
+	const q = `UPDATE files SET health_state = ?, updated_at = ? WHERE file_id_hash = ?`
+	res, err := r.db.ExecContext(ctx, q, healthState, time.Now().UTC().UnixMilli(), fileIDHash)
+	if err != nil {
+		return fmt.Errorf("repository: update file health %s: %w", fileIDHash, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected file health %s: %w", fileIDHash, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: file %s: %w", fileIDHash, model.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) UpdateTargetReplicas(ctx context.Context, fileIDHash string, target int) error {
+	const q = `UPDATE files SET target_replicas = ?, updated_at = ? WHERE file_id_hash = ?`
+	res, err := r.db.ExecContext(ctx, q, target, time.Now().UTC().UnixMilli(), fileIDHash)
+	if err != nil {
+		return fmt.Errorf("repository: update target replicas %s: %w", fileIDHash, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected target replicas %s: %w", fileIDHash, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: file %s: %w", fileIDHash, model.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) GetFileLocations(ctx context.Context, fileIDHash string) (model.FileLocations, error) {
+	fileRec, err := r.GetFile(ctx, fileIDHash)
+	if err != nil {
+		return model.FileLocations{}, err
+	}
+
+	const q = `
+SELECT cl.chunk_index, cl.chunk_hash, n.node_id, n.address, n.free_bytes, n.chunk_count, n.status, n.last_heartbeat, n.registered_at
+FROM chunk_locations cl
+JOIN nodes n ON n.node_id = cl.node_id
+WHERE cl.file_id_hash = ?
+ORDER BY cl.chunk_index ASC, n.free_bytes DESC`
+	rows, err := r.db.QueryContext(ctx, q, fileIDHash)
+	if err != nil {
+		return model.FileLocations{}, fmt.Errorf("repository: query file locations %s: %w", fileIDHash, err)
+	}
+	defer rows.Close()
+
+	var chunks []model.ChunkReplicas
+	idxToPos := make(map[int]int)
+	for rows.Next() {
+		var (
+			chunkIdx  int
+			chunkHash string
+			n         model.Node
+			freeBytes int64
+			status    string
+			lastHB    int64
+			regAt     int64
+		)
+		if err := rows.Scan(
+			&chunkIdx, &chunkHash,
+			&n.ID, &n.Address, &freeBytes, &n.ChunkCount, &status, &lastHB, &regAt,
+		); err != nil {
+			return model.FileLocations{}, fmt.Errorf("repository: scan file location %s: %w", fileIDHash, err)
+		}
+		n.FreeBytes = uint64(freeBytes)
+		n.Status = model.NodeStatus(status)
+		n.LastHeartbeat = time.UnixMilli(lastHB).UTC()
+		n.RegisteredAt = time.UnixMilli(regAt).UTC()
+
+		pos, exists := idxToPos[chunkIdx]
+		if !exists {
+			pos = len(chunks)
+			idxToPos[chunkIdx] = pos
+			chunks = append(chunks, model.ChunkReplicas{
+				ChunkIndex: chunkIdx,
+				ChunkHash:  chunkHash,
+			})
+		}
+		chunks[pos].Nodes = append(chunks[pos].Nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return model.FileLocations{}, fmt.Errorf("repository: iterate file locations %s: %w", fileIDHash, err)
+	}
+
+	return model.FileLocations{
+		File:   fileRec,
+		Chunks: chunks,
+	}, nil
+}
+
+func (r *SQLiteMetadataRepository) AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error {
+	const q = `
+INSERT OR IGNORE INTO chunk_locations (file_id_hash, chunk_index, chunk_hash, node_id)
+VALUES (?, ?, ?, ?)`
+	if _, err := r.db.ExecContext(ctx, q, loc.FileIDHash, loc.ChunkIndex, loc.ChunkHash, loc.NodeID); err != nil {
+		return fmt.Errorf("repository: add chunk location (%s, %d, %s): %w", loc.FileIDHash, loc.ChunkIndex, loc.NodeID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) FilesOnNode(ctx context.Context, nodeID string) ([]string, error) {
+	const q = `SELECT DISTINCT file_id_hash FROM chunk_locations WHERE node_id = ? ORDER BY file_id_hash`
+	rows, err := r.db.QueryContext(ctx, q, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("repository: files on node %s: %w", nodeID, err)
+	}
+	defer rows.Close()
+
+	var hashes []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, fmt.Errorf("repository: scan file hash on node %s: %w", nodeID, err)
+		}
+		hashes = append(hashes, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate files on node %s: %w", nodeID, err)
+	}
+	return hashes, nil
+}
