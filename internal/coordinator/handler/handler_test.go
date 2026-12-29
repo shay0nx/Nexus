@@ -19,11 +19,13 @@ import (
 )
 
 type stubCoordinatorAPI struct {
-	registerErr error
-	hbErr       error
-	allocErr    error
-	lookupView  service.FileView
-	lookupErr   error
+	registerErr    error
+	hbErr          error
+	allocErr       error
+	lookupView     service.FileView
+	lookupErr      error
+	nodeChunksView service.NodeChunksView
+	nodeChunksErr  error
 }
 
 func (s *stubCoordinatorAPI) RegisterNode(_ context.Context, _, _ string, _ uint64, _ int) error {
@@ -44,6 +46,9 @@ func (s *stubCoordinatorAPI) LookupFile(_ context.Context, _ string) (service.Fi
 }
 func (s *stubCoordinatorAPI) Status(_ context.Context) (service.StatusView, error) {
 	return service.StatusView{}, nil
+}
+func (s *stubCoordinatorAPI) NodeChunks(_ context.Context, _ string) (service.NodeChunksView, error) {
+	return s.nodeChunksView, s.nodeChunksErr
 }
 
 func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
@@ -139,10 +144,94 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 			t.Fatalf("expected Content-Type text/html, got %q", ct)
 		}
 		body := rec.Body.String()
-		for _, want := range []string{"/status", "Storage Nodes", "Files &amp; Replicas", "H(ID)", "data-poll-ms=\"2000\""} {
+		for _, want := range []string{"/status", "/api/logs", "Storage Nodes Inspector", "Log Analytics", "Files &amp; Replicas", "H(ID)", "data-poll-ms=\"2000\""} {
 			if !strings.Contains(body, want) {
 				t.Errorf("dashboard HTML missing expected marker %q", want)
 			}
+		}
+	})
+}
+
+func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
+	store := observability.NewLogStore(50)
+	logger := observability.NewLoggerWithStore(io.Discard, "coordinator", slog.LevelDebug, store)
+
+	ctxOK := observability.ContextWithTraceID(context.Background(), "trace-ok-1")
+	logger.Info(ctxOK, "http request", "component", "http", "method", "GET", "path", "/status", "status", 200, "latencyMs", 4.5)
+
+	ctxFail := observability.ContextWithTraceID(context.Background(), "trace-fail-2")
+	logger.Warn(ctxFail, "http request", "component", "http", "method", "GET", "path", "/files/missing", "status", 404, "latencyMs", 1.5)
+
+	ctxErr := observability.ContextWithTraceID(context.Background(), "trace-err-3")
+	logger.Error(ctxErr, "disk timeout", "component", "service", "nodeId", "node-9001")
+
+	fileHash := strings.Repeat("c", 64)
+	chunkHash := strings.Repeat("d", 64)
+	stub := &stubCoordinatorAPI{
+		nodeChunksView: service.NodeChunksView{
+			Node: model.Node{ID: "node-9001", Address: "http://localhost:9001", Status: model.NodeUp, ChunkCount: 1},
+			Live: true,
+			Chunks: []service.NodeChunkDetail{
+				{ChunkHash: chunkHash, ChunkIndex: 0, FileIDHash: fileHash, SizeBytes: 4096},
+			},
+		},
+	}
+
+	mux := http.NewServeMux()
+	New(stub, logger, WithLogStore(store)).Register(mux)
+
+	t.Run("GET /api/nodes/{id}/chunks returns opaque chunk hashes", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/nodes/node-9001/chunks", nil)
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		var resp protocol.NodeChunksResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Node.NodeID != "node-9001" || len(resp.Chunks) != 1 || resp.Chunks[0].ChunkHash != chunkHash || resp.Chunks[0].SizeBytes != 4096 {
+			t.Fatalf("unexpected node chunks response: %+v", resp)
+		}
+	})
+
+	t.Run("GET /api/nodes/{id}/chunks returns 404 for unknown node", func(t *testing.T) {
+		stub.nodeChunksErr = model.ErrNotFound
+		defer func() { stub.nodeChunksErr = nil }()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/nodes/missing/chunks", nil)
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d", rec.Code)
+		}
+	})
+
+	t.Run("GET /api/logs filters failed=true, level, traceId, and q", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/logs?failed=true", nil)
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		var resp observability.LogQueryResult
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Stats.Total != 3 || resp.Stats.Errors != 2 || len(resp.Entries) != 2 {
+			t.Fatalf("unexpected failed=true logs: stats=%+v len=%d", resp.Stats, len(resp.Entries))
+		}
+
+		rec2 := httptest.NewRecorder()
+		req2 := httptest.NewRequest(http.MethodGet, "/api/logs?level=ERROR&traceId=err-3&q=node-9001", nil)
+		mux.ServeHTTP(rec2, req2)
+		var resp2 observability.LogQueryResult
+		if err := json.NewDecoder(rec2.Body).Decode(&resp2); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp2.Entries) != 1 || resp2.Entries[0].TraceID != "trace-err-3" {
+			t.Fatalf("unexpected filtered logs: %+v", resp2.Entries)
 		}
 	})
 }

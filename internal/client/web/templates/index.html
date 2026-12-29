@@ -1,0 +1,1082 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{.Title}}</title>
+  <style>
+    :root {
+      --bg: #070d19;
+      --surface: #10192b;
+      --surface-alt: #0c1424;
+      --border: #23324d;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-bg: rgba(56, 189, 248, 0.14);
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.14);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.16);
+      --purple: #a78bfa;
+      --purple-bg: rgba(167, 139, 250, 0.15);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 22px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.5;
+    }
+
+    .app { max-width: 1240px; margin: 0 auto; }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 3px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .pill-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--green); box-shadow: 0 0 8px var(--green);
+    }
+    .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+    .zk-strip {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--purple);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.83rem;
+      color: var(--muted);
+      margin-bottom: 18px;
+    }
+    .zk-strip strong { color: var(--text); }
+
+    .nav-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+      margin-bottom: 20px;
+    }
+    .nav-tab {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 0.89rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .nav-tab:hover { color: var(--text); border-color: var(--accent); }
+    .nav-tab.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: minmax(320px, 430px) 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .card-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 18px;
+    }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 13px 18px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+    }
+    .card-head h2 { margin: 0; font-size: 0.98rem; font-weight: 600; }
+    .card-body { padding: 18px; }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.82rem; }
+
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: 10px;
+      padding: 28px 18px;
+      text-align: center;
+      cursor: pointer;
+      background: var(--surface-alt);
+      transition: all 0.15s ease;
+      margin-bottom: 14px;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .dropzone strong { display: block; margin-bottom: 4px; font-size: 0.95rem; }
+
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 5px; }
+    .field input[type="text"],
+    select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 9px 12px;
+      font-size: 0.87rem;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+      cursor: pointer;
+    }
+    .check-row input { margin-top: 3px; }
+    .check-row span { font-size: 0.85rem; }
+    .check-row small { display: block; color: var(--muted); font-size: 0.77rem; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: var(--accent);
+      color: #04101d;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 0.9rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-block { width: 100%; }
+    .btn-ghost {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 11px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+    .pipeline-list { list-style: none; padding: 0; margin: 0; }
+    .pipe-step {
+      display: grid;
+      grid-template-columns: 28px 1fr auto;
+      gap: 12px;
+      align-items: start;
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(35, 50, 77, 0.55);
+    }
+    .pipe-step:last-child { border-bottom: none; }
+    .step-num {
+      width: 26px; height: 26px;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 0.76rem; font-weight: 700;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pipe-step.done .step-num { background: var(--green-bg); border-color: var(--green); color: var(--green); }
+    .pipe-step.running .step-num { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+    .pipe-step.skipped .step-num { background: rgba(148,163,184,0.12); color: var(--muted); }
+    .pipe-step.error .step-num { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+
+    .step-title { font-weight: 600; font-size: 0.88rem; }
+    .step-summary { font-size: 0.8rem; color: var(--muted); margin-top: 2px; word-break: break-word; }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .b-pending { color: var(--muted); background: rgba(148, 163, 184, 0.14); }
+    .b-running { color: var(--accent); background: var(--accent-bg); }
+    .b-done, .b-ok { color: var(--green); background: var(--green-bg); }
+    .b-skipped { color: var(--muted); background: rgba(148, 163, 184, 0.16); }
+    .b-error { color: var(--red); background: var(--red-bg); }
+    .b-warn { color: var(--amber); background: var(--amber-bg); }
+    .b-purple { color: var(--purple); background: var(--purple-bg); }
+
+    .result-box {
+      margin-top: 14px;
+      padding: 14px;
+      border-radius: 8px;
+      background: var(--green-bg);
+      border: 1px solid rgba(34, 197, 94, 0.45);
+      display: none;
+    }
+    .result-box.err {
+      background: var(--red-bg);
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+    .token-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+      align-items: center;
+    }
+    .token-row input {
+      flex: 1;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8rem;
+    }
+
+    .stat-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 15px 18px;
+    }
+    .stat-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .stat-val { font-size: 1.65rem; font-weight: 700; margin-top: 4px; }
+    .stat-sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th {
+      text-align: left;
+      padding: 10px 14px;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(35, 50, 77, 0.55);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tbody tr.clickable { cursor: pointer; }
+    tbody tr.clickable:hover { background: rgba(56, 189, 248, 0.07); }
+    .empty-row td { text-align: center; color: var(--muted); padding: 24px; font-style: italic; }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding: 12px 16px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+    }
+    .toolbar input[type="text"] {
+      flex: 1;
+      min-width: 200px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 11px;
+      font-size: 0.84rem;
+    }
+    .toolbar select { width: auto; padding: 7px 11px; font-size: 0.84rem; }
+
+    .toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+    .toggle-pill.active { border-color: var(--red); background: var(--red-bg); color: #fecaca; }
+
+    .node-pills { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+    .node-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: var(--surface-alt); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 7px 12px; font-size: 0.84rem; cursor: pointer;
+    }
+    .node-pill.selected { border-color: var(--accent); background: var(--accent-bg); }
+
+    .trace-link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
+
+    iframe.coord-frame {
+      width: 100%;
+      min-height: 760px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+    }
+  </style>
+</head>
+<body data-coordinator-url="{{.CoordinatorURL}}">
+  <div class="app">
+    <header>
+      <div class="brand">
+        <h1>NEXUS Zero-Knowledge Client Portal</h1>
+        <p>Local Post-Quantum Encryption (ML-KEM-768 + X25519 &middot; XChaCha20-Poly1305 STREAM &middot; Ed25519) &middot; Coordinator <span class="mono">{{.CoordinatorURL}}</span></p>
+      </div>
+      <div class="pill-group">
+        <div class="pill"><span class="dot" id="cluster-dot"></span><span id="cluster-pill-text">Checking cluster&hellip;</span></div>
+        <div class="pill mono" title="Client-side vault index">Vault: {{.VaultPath}}</div>
+      </div>
+    </header>
+
+    <div class="zk-strip">
+      <strong>Zero-Knowledge Boundary:</strong> Plaintext files, custom display names, and <span class="mono">nexus1.&lt;token&gt;</span> keys stay strictly on this local client. The Coordinator only receives blinded <span class="mono">H(ID)</span> hashes and opaque ciphertext placement maps.
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="upload">1. Upload &amp; Live Security Pipeline</button>
+      <button class="nav-tab" data-tab="files">2. My Files (Local Vault)</button>
+      <button class="nav-tab" data-tab="nodes">3. Node Review Dashboard</button>
+      <button class="nav-tab" data-tab="logs">4. Log Analytics</button>
+    </nav>
+
+    <!-- TAB 1: UPLOAD & LIVE SSE SECURITY PIPELINE -->
+    <section id="panel-upload" class="panel active">
+      <div class="grid-2">
+        <div class="card-box">
+          <div class="card-head">
+            <h2>Encrypt &amp; Upload File</h2>
+            <span class="muted">Client-side only</span>
+          </div>
+          <div class="card-body">
+            <form id="upload-form">
+              <div class="dropzone" id="dropzone">
+                <strong id="dropzone-label">Drop a file here or click to choose</strong>
+                <span class="muted" id="dropzone-sub">Encrypted locally before leaving your machine</span>
+                <input type="file" id="file-input" style="display:none;" />
+              </div>
+
+              <div class="field">
+                <label for="custom-name">Custom Display Name (optional — saved locally in vault.json only)</label>
+                <input type="text" id="custom-name" placeholder="e.g. Q4 Confidential Architecture Spec" />
+              </div>
+
+              <label class="check-row">
+                <input type="checkbox" id="pad-toggle" />
+                <span>
+                  <strong>Enable PURBS Fixed-Size Bucket Padding (1 MiB / 5 MiB)</strong>
+                  <small>Obscures ciphertext length against traffic &amp; size-fingerprinting analysis</small>
+                </span>
+              </label>
+
+              <button type="submit" class="btn btn-block" id="upload-btn">Encrypt &amp; Upload via NEXUS Pipeline</button>
+            </form>
+
+            <div class="result-box" id="upload-result"></div>
+          </div>
+        </div>
+
+        <div class="card-box">
+          <div class="card-head">
+            <h2>Live Zero-Knowledge Security Pipeline (SSE)</h2>
+            <span class="muted" id="pipeline-status">Ready</span>
+          </div>
+          <ul class="pipeline-list" id="pipeline-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: MY FILES (LOCAL VAULT) -->
+    <section id="panel-files" class="panel">
+      <div class="card-box">
+        <div class="card-head">
+          <h2>Local Vault Files</h2>
+          <button type="button" class="btn btn-ghost" id="refresh-vault-btn">Refresh Vault</button>
+        </div>
+        <div class="toolbar">
+          <input type="text" id="direct-token-input" placeholder="Paste any external nexus1.<token> to verify &amp; download directly..." />
+          <button type="button" class="btn btn-ghost" id="direct-token-btn">Verify &amp; Download Token</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Display Name (Local Only)</th>
+                <th>Blinded H(ID)</th>
+                <th>Size</th>
+                <th>Security</th>
+                <th>Uploaded</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="vault-tbody">
+              <tr class="empty-row"><td colspan="6">Loading local vault&hellip;</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: NODE REVIEW DASHBOARD -->
+    <section id="panel-nodes" class="panel">
+      <div class="card-box">
+        <div class="card-head">
+          <h2>Coordinator Node Review &amp; Opaque Chunk Inspector</h2>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="btn btn-ghost" id="nodes-mode-integrated">Integrated View</button>
+            <button type="button" class="btn btn-ghost" id="nodes-mode-embed">Embedded Coordinator /dashboard</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="nodes-integrated-view">
+        <div class="stat-cards">
+          <div class="stat-card">
+            <div class="stat-label">Online Nodes</div>
+            <div class="stat-val" style="color:var(--green);" id="nr-online">&mdash;</div>
+            <div class="stat-sub" id="nr-total">0 registered</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Offline Nodes</div>
+            <div class="stat-val" id="nr-offline">&mdash;</div>
+            <div class="stat-sub">Heartbeat monitor</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Blinded Files</div>
+            <div class="stat-val" id="nr-files">&mdash;</div>
+            <div class="stat-sub" id="nr-cache">Cache: 0 hits / 0 misses</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Active Strategy</div>
+            <div class="stat-val" style="color:var(--purple);" id="nr-strategy">&mdash;</div>
+            <div class="stat-sub" id="nr-bounds">Replicas: &mdash;</div>
+          </div>
+        </div>
+
+        <div class="card-box">
+          <div class="card-head">
+            <h2>Storage Nodes (Click to Inspect Opaque SHA-256 Chunk Hashes)</h2>
+            <span class="muted" id="nr-nodes-meta">&mdash;</span>
+          </div>
+          <div class="node-pills" id="nr-node-pills"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>SHA-256 Chunk Hash</th>
+                  <th>Index</th>
+                  <th>Ciphertext Size</th>
+                  <th>Blinded File H(ID)</th>
+                </tr>
+              </thead>
+              <tbody id="nr-chunks-tbody">
+                <tr class="empty-row"><td colspan="4">Select a Storage Node above to inspect its opaque chunks.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card-box">
+          <div class="card-head">
+            <h2>Blinded Files &amp; Replica Health (Coordinator View)</h2>
+            <span class="muted">Zero plaintext filenames</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Blinded H(ID)</th>
+                  <th>Chunks</th>
+                  <th>Accesses</th>
+                  <th>Live / Target Replicas</th>
+                  <th>Health State</th>
+                </tr>
+              </thead>
+              <tbody id="nr-files-tbody">
+                <tr class="empty-row"><td colspan="5">Loading cluster files&hellip;</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="nodes-embed-view" style="display:none;">
+        <iframe class="coord-frame" id="coord-dashboard-frame" title="Coordinator Node Review Dashboard"></iframe>
+      </div>
+    </section>
+
+    <!-- TAB 4: LOG ANALYTICS -->
+    <section id="panel-logs" class="panel">
+      <div class="stat-cards">
+        <div class="stat-card">
+          <div class="stat-label">Total Logged Events</div>
+          <div class="stat-val" id="la-total">0</div>
+          <div class="stat-sub">Coordinator ring buffer</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Errors / Failed</div>
+          <div class="stat-val" id="la-errors">0</div>
+          <div class="stat-sub">ERROR or status &ge; 400</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Error Rate</div>
+          <div class="stat-val" id="la-rate">0%</div>
+          <div class="stat-sub">Across buffered entries</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Avg Latency</div>
+          <div class="stat-val" style="color:var(--accent);" id="la-latency">0 ms</div>
+          <div class="stat-sub">HTTP request average</div>
+        </div>
+      </div>
+
+      <div class="card-box">
+        <div class="toolbar">
+          <input type="text" id="la-q" placeholder="Search traceId, fileId, path, or message..." />
+          <input type="text" id="la-trace" placeholder="Filter traceId..." style="max-width:220px;" />
+          <select id="la-level">
+            <option value="">All Levels</option>
+            <option value="INFO">INFO</option>
+            <option value="WARN">WARN</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+          <label class="toggle-pill" id="la-failed-label">
+            <input type="checkbox" id="la-failed" />
+            <span>Failed Requests Only</span>
+          </label>
+          <button type="button" class="btn btn-ghost" id="la-reset">Reset</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Level</th>
+                <th>Component</th>
+                <th>Message / Route</th>
+                <th>Status</th>
+                <th>Latency</th>
+                <th>Trace ID</th>
+                <th>File H(ID)</th>
+              </tr>
+            </thead>
+            <tbody id="la-tbody">
+              <tr class="empty-row"><td colspan="8">Loading Coordinator logs&hellip;</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const STAGES = [
+        { id: "metadata_scrub", label: "1. Metadata Scrub", desc: "Strip EXIF / PNG metadata locally" },
+        { id: "chunking",       label: "2. File Chunking",  desc: "Split plaintext into fixed-size chunks" },
+        { id: "pqc_keygen",     label: "3. Hybrid PQC Keygen", desc: "ML-KEM-768 + X25519 key encapsulation" },
+        { id: "stream_encrypt", label: "4. STREAM Encrypt", desc: "XChaCha20-Poly1305 sequential nonces + 0x01 final flag" },
+        { id: "purbs_pad",      label: "5. PURBS Padding",  desc: "Optional 1 MiB / 5 MiB fixed-size bucket padding" },
+        { id: "manifest_sign",  label: "6. Manifest Sign",  desc: "Build immutable manifest & sign with Ed25519" },
+        { id: "allocate",       label: "7. Allocate Nodes", desc: "Request healthy target Storage Nodes from Coordinator" },
+        { id: "upload_chunks",  label: "8. Upload Chunks",  desc: "Direct HTTP PUT to Storage Nodes (bypassing Coordinator)" },
+        { id: "commit",         label: "9. Blinded Commit", desc: "Save blinded H(ID) + signed manifest to Coordinator" }
+      ];
+
+      let activeTab = "upload";
+      let selectedFile = null;
+      let selectedNodeId = null;
+      let latestStatus = null;
+
+      function esc(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      }
+
+      function humanBytes(b) {
+        if (!Number.isFinite(b) || b < 0) return "0 B";
+        const k = 1024, m = k * 1024, g = m * 1024;
+        if (b >= g) return (b / g).toFixed(2) + " GiB";
+        if (b >= m) return (b / m).toFixed(2) + " MiB";
+        if (b >= k) return (b / k).toFixed(2) + " KiB";
+        return b + " B";
+      }
+
+      function shortHash(h) {
+        if (!h || h.length <= 20) return h || "";
+        return h.slice(0, 12) + "\u2026" + h.slice(-6);
+      }
+
+      function switchTab(tab) {
+        activeTab = tab;
+        document.querySelectorAll(".nav-tab").forEach(function (b) {
+          b.classList.toggle("active", b.dataset.tab === tab);
+        });
+        document.querySelectorAll(".panel").forEach(function (p) {
+          p.classList.toggle("active", p.id === "panel-" + tab);
+        });
+        if (tab === "files") loadVault();
+        if (tab === "nodes") pollClusterStatus();
+        if (tab === "logs") pollLogs();
+      }
+
+      document.querySelectorAll(".nav-tab").forEach(function (b) {
+        b.addEventListener("click", function () { switchTab(b.dataset.tab); });
+      });
+
+      // ---- Pipeline rendering ----
+      function resetPipeline() {
+        const list = document.getElementById("pipeline-list");
+        list.innerHTML = STAGES.map(function (st, idx) {
+          return '<li class="pipe-step" id="stage-' + st.id + '">' +
+            '<div class="step-num">' + (idx + 1) + '</div>' +
+            '<div><div class="step-title">' + esc(st.label) + '</div>' +
+            '<div class="step-summary" id="stage-msg-' + st.id + '">' + esc(st.desc) + '</div></div>' +
+            '<span class="badge b-pending" id="stage-badge-' + st.id + '">PENDING</span>' +
+            '</li>';
+        }).join("");
+      }
+      resetPipeline();
+
+      function updateStage(ev) {
+        const li = document.getElementById("stage-" + ev.stage);
+        const msg = document.getElementById("stage-msg-" + ev.stage);
+        const badge = document.getElementById("stage-badge-" + ev.stage);
+        if (!li || !msg || !badge) return;
+
+        li.className = "pipe-step " + (ev.status || "done");
+        msg.textContent = ev.summary || "";
+        const st = String(ev.status || "done").toUpperCase();
+        const clsMap = { DONE: "b-done", RUNNING: "b-running", SKIPPED: "b-skipped", ERROR: "b-error" };
+        badge.className = "badge " + (clsMap[st] || "b-pending");
+        badge.textContent = st;
+      }
+
+      // ---- Dropzone & Upload SSE ----
+      const dropzone = document.getElementById("dropzone");
+      const fileInput = document.getElementById("file-input");
+
+      function setChosenFile(file) {
+        selectedFile = file;
+        if (file) {
+          document.getElementById("dropzone-label").textContent = file.name;
+          document.getElementById("dropzone-sub").textContent = humanBytes(file.size) + " \u2022 Ready for local encryption";
+        }
+      }
+
+      dropzone.addEventListener("click", function () { fileInput.click(); });
+      fileInput.addEventListener("change", function () {
+        if (fileInput.files && fileInput.files[0]) setChosenFile(fileInput.files[0]);
+      });
+      dropzone.addEventListener("dragover", function (e) { e.preventDefault(); dropzone.classList.add("dragover"); });
+      dropzone.addEventListener("dragleave", function () { dropzone.classList.remove("dragover"); });
+      dropzone.addEventListener("drop", function (e) {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) setChosenFile(e.dataTransfer.files[0]);
+      });
+
+      document.getElementById("upload-form").addEventListener("submit", async function (e) {
+        e.preventDefault();
+        if (!selectedFile) {
+          alert("Please choose a file first.");
+          return;
+        }
+        resetPipeline();
+        const btn = document.getElementById("upload-btn");
+        const statusEl = document.getElementById("pipeline-status");
+        const resultBox = document.getElementById("upload-result");
+        resultBox.style.display = "none";
+        resultBox.className = "result-box";
+        btn.disabled = true;
+        statusEl.textContent = "Streaming SSE pipeline\u2026";
+
+        const fd = new FormData();
+        fd.append("file", selectedFile);
+        fd.append("customName", document.getElementById("custom-name").value.trim());
+        fd.append("pad", document.getElementById("pad-toggle").checked ? "true" : "false");
+
+        try {
+          const resp = await fetch("/api/upload", { method: "POST", body: fd });
+          if (!resp.ok || !resp.body) {
+            const txt = await resp.text();
+            throw new Error("HTTP " + resp.status + ": " + txt);
+          }
+
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+
+            let sepIdx;
+            while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+              const block = buffer.slice(0, sepIdx);
+              buffer = buffer.slice(sepIdx + 2);
+              handleSSEBlock(block);
+            }
+          }
+        } catch (err) {
+          statusEl.textContent = "Failed";
+          resultBox.className = "result-box err";
+          resultBox.style.display = "block";
+          resultBox.innerHTML = "<strong>Upload Error:</strong> " + esc(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      function handleSSEBlock(block) {
+        let evName = "message";
+        let dataLines = [];
+        block.split("\n").forEach(function (line) {
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        });
+        if (dataLines.length === 0) return;
+        let payload;
+        try { payload = JSON.parse(dataLines.join("\n")); } catch (_) { return; }
+
+        const statusEl = document.getElementById("pipeline-status");
+        const resultBox = document.getElementById("upload-result");
+
+        if (evName === "stage") {
+          updateStage(payload);
+        } else if (evName === "complete") {
+          statusEl.textContent = "Complete \u2022 Trace " + (payload.traceId || "").slice(0, 12);
+          resultBox.className = "result-box";
+          resultBox.style.display = "block";
+          resultBox.innerHTML =
+            '<div><strong>Zero-Knowledge Upload Complete</strong> &middot; ' +
+            esc(payload.chunkCount) + ' chunk(s), ' + esc(humanBytes(payload.uploadedBytes)) + ' ciphertext (' + esc(payload.healthState) + ')</div>' +
+            '<div class="muted" style="margin-top:4px;">Trace ID: <span class="trace-link mono" id="res-trace-link">' + esc(payload.traceId) + '</span> &middot; Blinded H(ID): <span class="mono">' + esc(shortHash(payload.fileIdHash)) + '</span></div>' +
+            '<div class="token-row"><input type="text" readonly value="' + esc(payload.shareToken) + '" id="res-token-field" />' +
+            '<button type="button" class="btn btn-ghost" id="res-copy-btn">Copy Token</button></div>';
+
+          document.getElementById("res-copy-btn").addEventListener("click", function () {
+            if (navigator.clipboard) navigator.clipboard.writeText(payload.shareToken);
+            this.textContent = "Copied!";
+          });
+          document.getElementById("res-trace-link").addEventListener("click", function () {
+            document.getElementById("la-trace").value = payload.traceId || "";
+            switchTab("logs");
+          });
+          loadVault();
+        } else if (evName === "error") {
+          statusEl.textContent = "Error";
+          resultBox.className = "result-box err";
+          resultBox.style.display = "block";
+          resultBox.innerHTML = "<strong>Pipeline Failed:</strong> " + esc(payload.error || "Unknown error");
+        }
+      }
+
+      // ---- Tab 2: Local Vault ----
+      async function loadVault() {
+        const tbody = document.getElementById("vault-tbody");
+        try {
+          const resp = await fetch("/api/files", { cache: "no-store" });
+          const data = await resp.json();
+          const files = Array.isArray(data.files) ? data.files : [];
+          if (files.length === 0) {
+            tbody.innerHTML = '<tr class="empty-row"><td colspan="6">Your local vault is empty. Upload a file in Tab 1.</td></tr>';
+            return;
+          }
+          tbody.innerHTML = files.map(function (f) {
+            const nameSub = f.displayName !== f.originalName ? '<div class="muted mono">' + esc(f.originalName) + '</div>' : '';
+            const padBadge = f.padded ? '<span class="badge b-purple">PURBS PADDED</span>' : '<span class="badge b-ok">STREAM AEAD</span>';
+            const dt = new Date(f.createdAt).toLocaleString();
+            return "<tr>" +
+              '<td><strong>' + esc(f.displayName) + '</strong>' + nameSub + '</td>' +
+              '<td class="mono" title="' + esc(f.fileIdHash) + '">' + esc(shortHash(f.fileIdHash)) + '</td>' +
+              '<td class="mono">' + esc(humanBytes(f.sizeBytes)) + '</td>' +
+              '<td>' + padBadge + '</td>' +
+              '<td class="muted">' + esc(dt) + '</td>' +
+              '<td style="display:flex;gap:8px;flex-wrap:wrap;">' +
+                '<button type="button" class="btn btn-ghost copy-tok" data-tok="' + esc(f.shareToken) + '">Copy Token</button>' +
+                '<a class="btn btn-ghost" href="/api/download/' + encodeURIComponent(f.id) + '">Download &amp; Verify</a>' +
+              '</td></tr>';
+          }).join("");
+
+          tbody.querySelectorAll(".copy-tok").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              if (navigator.clipboard) navigator.clipboard.writeText(btn.dataset.tok);
+              btn.textContent = "Copied!";
+              setTimeout(function () { btn.textContent = "Copy Token"; }, 1200);
+            });
+          });
+        } catch (err) {
+          tbody.innerHTML = '<tr class="empty-row"><td colspan="6">Failed to read vault: ' + esc(err.message) + '</td></tr>';
+        }
+      }
+
+      document.getElementById("refresh-vault-btn").addEventListener("click", loadVault);
+      document.getElementById("direct-token-btn").addEventListener("click", function () {
+        const tok = document.getElementById("direct-token-input").value.trim();
+        if (!tok) return;
+        window.location.href = "/api/download-token?token=" + encodeURIComponent(tok);
+      });
+
+      // ---- Tab 3: Node Review Dashboard ----
+      document.getElementById("nodes-mode-integrated").addEventListener("click", function () {
+        document.getElementById("nodes-integrated-view").style.display = "block";
+        document.getElementById("nodes-embed-view").style.display = "none";
+      });
+      document.getElementById("nodes-mode-embed").addEventListener("click", function () {
+        document.getElementById("nodes-integrated-view").style.display = "none";
+        document.getElementById("nodes-embed-view").style.display = "block";
+        const frame = document.getElementById("coord-dashboard-frame");
+        if (!frame.src) frame.src = "/api/cluster/dashboard";
+      });
+
+      async function pollClusterStatus() {
+        try {
+          const resp = await fetch("/api/cluster/status", { cache: "no-store" });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          latestStatus = data;
+          const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+          const files = Array.isArray(data.files) ? data.files : [];
+          let online = 0, offline = 0;
+          nodes.forEach(function (n) { if (n.live) online++; else offline++; });
+
+          document.getElementById("cluster-dot").className = "dot";
+          document.getElementById("cluster-pill-text").textContent =
+            "Cluster LIVE \u2022 " + online + "/" + nodes.length + " nodes \u2022 " + (data.strategy || "").toUpperCase();
+
+          document.getElementById("nr-online").textContent = String(online);
+          document.getElementById("nr-total").textContent = nodes.length + " registered";
+          const offEl = document.getElementById("nr-offline");
+          offEl.textContent = String(offline);
+          offEl.style.color = offline > 0 ? "var(--red)" : "var(--text)";
+          document.getElementById("nr-files").textContent = String(files.length);
+          const hits = data.cache ? (data.cache.hits || 0) : 0;
+          const misses = data.cache ? (data.cache.misses || 0) : 0;
+          document.getElementById("nr-cache").textContent = "Proxy cache: " + hits + " hits / " + misses + " misses";
+          document.getElementById("nr-strategy").textContent = (data.strategy || "unknown").toUpperCase();
+          document.getElementById("nr-bounds").textContent = "Replicas: " + (data.minReplicas || 0) + ".." + (data.maxReplicas || 0);
+          document.getElementById("nr-nodes-meta").textContent = online + " ONLINE / " + offline + " OFFLINE";
+
+          const pills = document.getElementById("nr-node-pills");
+          if (nodes.length === 0) {
+            pills.innerHTML = '<span class="muted">No Storage Nodes registered yet.</span>';
+          } else {
+            if (!selectedNodeId) selectedNodeId = nodes[0].nodeId;
+            pills.innerHTML = nodes.map(function (n) {
+              const cls = "node-pill" + (n.nodeId === selectedNodeId ? " selected" : "");
+              const d = n.live ? '<span class="dot"></span>' : '<span class="dot err"></span>';
+              return '<button type="button" class="' + cls + '" data-nid="' + esc(n.nodeId) + '">' +
+                d + '<span class="mono">' + esc(n.nodeId) + '</span>' +
+                '<span class="muted">(' + esc(n.chunkCount) + ' chunks, ' + esc(humanBytes(n.freeBytes)) + ' free)</span></button>';
+            }).join("");
+            pills.querySelectorAll(".node-pill").forEach(function (btn) {
+              btn.addEventListener("click", function () {
+                selectedNodeId = btn.dataset.nid;
+                pollClusterStatus();
+              });
+            });
+            if (activeTab === "nodes" && selectedNodeId) {
+              loadNodeChunks(selectedNodeId);
+            }
+          }
+
+          const ft = document.getElementById("nr-files-tbody");
+          if (files.length === 0) {
+            ft.innerHTML = '<tr class="empty-row"><td colspan="5">No files committed to Coordinator yet.</td></tr>';
+          } else {
+            ft.innerHTML = files.map(function (f) {
+              const b = f.healthState === "HEALTHY" ? "b-ok" : (f.healthState === "REPAIRING" ? "b-running" : "b-warn");
+              const counts = Array.isArray(f.liveReplicaCounts) ? "[" + f.liveReplicaCounts.join(", ") + "]" : "[]";
+              return "<tr>" +
+                '<td class="mono" title="' + esc(f.fileIdHash) + '">' + esc(shortHash(f.fileIdHash)) + '</td>' +
+                '<td class="mono">' + esc(f.chunkCount) + '</td>' +
+                '<td class="mono">' + esc(f.accessCount) + '</td>' +
+                '<td class="mono">' + esc(f.minLiveReplicas + " / " + f.targetReplicas + "  " + counts) + '</td>' +
+                '<td><span class="badge ' + b + '">' + esc(f.healthState) + '</span></td>' +
+                '</tr>';
+            }).join("");
+          }
+        } catch (err) {
+          document.getElementById("cluster-dot").className = "dot err";
+          document.getElementById("cluster-pill-text").textContent = "Coordinator offline (" + err.message + ")";
+        }
+      }
+
+      async function loadNodeChunks(nodeId) {
+        const tbody = document.getElementById("nr-chunks-tbody");
+        try {
+          const resp = await fetch("/api/cluster/nodes/" + encodeURIComponent(nodeId) + "/chunks", { cache: "no-store" });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          const chunks = Array.isArray(data.chunks) ? data.chunks : [];
+          if (chunks.length === 0) {
+            tbody.innerHTML = '<tr class="empty-row"><td colspan="4">Node ' + esc(nodeId) + ' currently holds 0 chunks.</td></tr>';
+            return;
+          }
+          tbody.innerHTML = chunks.map(function (c) {
+            return "<tr>" +
+              '<td class="mono">' + esc(c.chunkHash) + '</td>' +
+              '<td class="mono">#' + esc(c.chunkIndex) + '</td>' +
+              '<td class="mono">' + esc(c.sizeBytes > 0 ? humanBytes(c.sizeBytes) : "\u2014") + '</td>' +
+              '<td class="mono" title="' + esc(c.fileIdHash) + '">' + esc(shortHash(c.fileIdHash)) + '</td>' +
+              '</tr>';
+          }).join("");
+        } catch (err) {
+          tbody.innerHTML = '<tr class="empty-row"><td colspan="4">Error loading chunks: ' + esc(err.message) + '</td></tr>';
+        }
+      }
+
+      // ---- Tab 4: Log Analytics ----
+      async function pollLogs() {
+        const params = new URLSearchParams();
+        const level = document.getElementById("la-level").value;
+        const failed = document.getElementById("la-failed").checked;
+        const trace = document.getElementById("la-trace").value.trim();
+        const q = document.getElementById("la-q").value.trim();
+        if (level) params.set("level", level);
+        if (failed) params.set("failed", "true");
+        if (trace) params.set("traceId", trace);
+        if (q) params.set("q", q);
+        document.getElementById("la-failed-label").classList.toggle("active", failed);
+
+        try {
+          const resp = await fetch("/api/cluster/logs" + (params.toString() ? "?" + params.toString() : ""), { cache: "no-store" });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          const st = data.stats || {};
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+
+          document.getElementById("la-total").textContent = String(st.total || 0);
+          const errEl = document.getElementById("la-errors");
+          errEl.textContent = String(st.errors || 0);
+          errEl.style.color = (st.errors || 0) > 0 ? "var(--red)" : "var(--green)";
+          document.getElementById("la-rate").textContent = (st.errorRate || 0).toFixed(2) + "%";
+          document.getElementById("la-latency").textContent = (st.avgLatencyMs || 0).toFixed(2) + " ms";
+
+          const tbody = document.getElementById("la-tbody");
+          if (entries.length === 0) {
+            tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No matching structured log entries.</td></tr>';
+            return;
+          }
+          tbody.innerHTML = entries.map(function (e) {
+            const lvl = String(e.level || "INFO").toUpperCase();
+            const lcls = lvl === "ERROR" ? "b-error" : (lvl === "WARN" ? "b-warn" : "b-ok");
+            const route = e.method && e.path ? '<span class="mono">' + esc(e.method + " " + e.path) + '</span> &middot; ' : '';
+            const stCell = e.status ? '<span class="badge ' + (e.status >= 400 ? "b-error" : "b-ok") + '">' + esc(e.status) + '</span>' : '&mdash;';
+            const lat = e.latencyMs ? esc(e.latencyMs.toFixed(2) + " ms") : "&mdash;";
+            const tid = e.traceId || "none";
+            return "<tr>" +
+              '<td class="mono">' + esc(new Date(e.timestamp).toLocaleTimeString()) + '</td>' +
+              '<td><span class="badge ' + lcls + '">' + esc(lvl) + '</span></td>' +
+              '<td class="mono">' + esc(e.component || "coordinator") + '</td>' +
+              '<td>' + route + esc(e.msg || "") + '</td>' +
+              '<td>' + stCell + '</td>' +
+              '<td class="mono">' + lat + '</td>' +
+              '<td class="mono"><span class="trace-link" data-tr="' + esc(tid) + '" title="' + esc(tid) + '">' + esc(tid.slice(0, 12)) + '</span></td>' +
+              '<td class="mono" title="' + esc(e.fileId || "") + '">' + esc(e.fileId ? shortHash(e.fileId) : "\u2014") + '</td>' +
+              '</tr>';
+          }).join("");
+
+          tbody.querySelectorAll(".trace-link").forEach(function (el) {
+            el.addEventListener("click", function () {
+              document.getElementById("la-trace").value = el.dataset.tr;
+              pollLogs();
+            });
+          });
+        } catch (err) {
+          document.getElementById("la-tbody").innerHTML = '<tr class="empty-row"><td colspan="8">Failed to load logs: ' + esc(err.message) + '</td></tr>';
+        }
+      }
+
+      ["la-q", "la-trace"].forEach(function (id) { document.getElementById(id).addEventListener("input", pollLogs); });
+      ["la-level", "la-failed"].forEach(function (id) { document.getElementById(id).addEventListener("change", pollLogs); });
+      document.getElementById("la-reset").addEventListener("click", function () {
+        document.getElementById("la-q").value = "";
+        document.getElementById("la-trace").value = "";
+        document.getElementById("la-level").value = "";
+        document.getElementById("la-failed").checked = false;
+        pollLogs();
+      });
+
+      pollClusterStatus();
+      loadVault();
+      setInterval(function () {
+        pollClusterStatus();
+        if (activeTab === "logs") pollLogs();
+      }, 2500);
+    })();
+  </script>
+</body>
+</html>

@@ -41,6 +41,7 @@ type FileRepository interface {
 	GetFileLocations(ctx context.Context, fileIDHash string) (model.FileLocations, error)
 	AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error
 	FilesOnNode(ctx context.Context, nodeID string) ([]string, error)
+	ChunksOnNode(ctx context.Context, nodeID string) ([]model.NodeChunk, error)
 }
 
 // MetadataRepository composes NodeRepository and FileRepository.
@@ -439,4 +440,30 @@ func (r *SQLiteMetadataRepository) FilesOnNode(ctx context.Context, nodeID strin
 		return nil, fmt.Errorf("repository: iterate files on node %s: %w", nodeID, err)
 	}
 	return hashes, nil
+}
+
+func (r *SQLiteMetadataRepository) ChunksOnNode(ctx context.Context, nodeID string) ([]model.NodeChunk, error) {
+	const q = `
+SELECT node_id, file_id_hash, chunk_index, chunk_hash
+FROM chunk_locations
+WHERE node_id = ?
+ORDER BY file_id_hash ASC, chunk_index ASC`
+	rows, err := r.db.QueryContext(ctx, q, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("repository: chunks on node %s: %w", nodeID, err)
+	}
+	defer rows.Close()
+
+	var chunks []model.NodeChunk
+	for rows.Next() {
+		var c model.NodeChunk
+		if err := rows.Scan(&c.NodeID, &c.FileIDHash, &c.ChunkIndex, &c.ChunkHash); err != nil {
+			return nil, fmt.Errorf("repository: scan chunk on node %s: %w", nodeID, err)
+		}
+		chunks = append(chunks, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate chunks on node %s: %w", nodeID, err)
+	}
+	return chunks, nil
 }

@@ -10,6 +10,7 @@ package middleware
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -92,18 +93,28 @@ func LoggingMiddleware(logger *observability.Logger) Middleware {
 			next.ServeHTTP(rec, r.WithContext(ctx))
 
 			if logger != nil {
-				durationMs := time.Since(start).Milliseconds()
+				// Avoid polluting LogStore with self-referential dashboard polling requests.
+				if r.URL.Path == protocol.PathAPILogs && rec.status < http.StatusBadRequest {
+					return
+				}
+				elapsed := time.Since(start)
+				latencyMs := math.Round(float64(elapsed.Microseconds())/10.0) / 100.0
 				args := []any{
+					"component", "http",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"status", rec.status,
 					"bytes", rec.bytes,
-					"durationMs", durationMs,
+					"durationMs", elapsed.Milliseconds(),
+					"latencyMs", latencyMs,
 					"remoteAddr", r.RemoteAddr,
 				}
-				if rec.status >= http.StatusBadRequest {
+				switch {
+				case rec.status >= http.StatusInternalServerError:
+					logger.Error(ctx, "http request", args...)
+				case rec.status >= http.StatusBadRequest:
 					logger.Warn(ctx, "http request", args...)
-				} else {
+				default:
 					logger.Info(ctx, "http request", args...)
 				}
 			}

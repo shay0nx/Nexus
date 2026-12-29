@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -79,10 +80,26 @@ type FileView struct {
 	Chunks []ChunkView
 }
 
-// NodeView pairs a Node record with its computed liveness flag.
+// NodeChunkDetail describes an opaque chunk stored on a Storage Node with ciphertext size.
+type NodeChunkDetail struct {
+	ChunkHash  string
+	ChunkIndex int
+	FileIDHash string
+	SizeBytes  int64
+}
+
+// NodeChunksView pairs a Storage Node with its live status and opaque stored chunks.
+type NodeChunksView struct {
+	Node   model.Node
+	Live   bool
+	Chunks []NodeChunkDetail
+}
+
+// NodeView pairs a Node record with its computed liveness flag and opaque stored chunks.
 type NodeView struct {
-	Node model.Node
-	Live bool
+	Node         model.Node
+	Live         bool
+	StoredChunks []NodeChunkDetail
 }
 
 // FileStatusView summarizes a file's replication health for GET /status.
@@ -480,6 +497,7 @@ func (s *CoordinatorService) Status(ctx context.Context) (StatusView, error) {
 	if err != nil {
 		return StatusView{}, err
 	}
+	chunksByNode := make(map[string][]NodeChunkDetail, len(nodes))
 	fileViews := make([]FileStatusView, 0, len(files))
 	for _, f := range files {
 		locs, err := s.repo.GetFileLocations(ctx, f.FileIDHash)
@@ -489,11 +507,18 @@ func (s *CoordinatorService) Status(ctx context.Context) (StatusView, error) {
 			}
 			return StatusView{}, err
 		}
+		sizes := manifestChunkSizes(f.ManifestJSON)
 		counts := make([]int, 0, len(locs.Chunks))
 		minLive := -1
 		for _, ch := range locs.Chunks {
 			liveCount := 0
 			for _, n := range ch.Nodes {
+				chunksByNode[n.ID] = append(chunksByNode[n.ID], NodeChunkDetail{
+					ChunkHash:  ch.ChunkHash,
+					ChunkIndex: ch.ChunkIndex,
+					FileIDHash: f.FileIDHash,
+					SizeBytes:  sizes[ch.ChunkHash],
+				})
 				if s.isLive(n) {
 					liveCount++
 				}
@@ -514,6 +539,10 @@ func (s *CoordinatorService) Status(ctx context.Context) (StatusView, error) {
 		})
 	}
 
+	for i := range nodeViews {
+		nodeViews[i].StoredChunks = chunksByNode[nodeViews[i].Node.ID]
+	}
+
 	var hits, misses uint64
 	if statsProvider, ok := s.repo.(repository.CacheStatsProvider); ok {
 		hits, misses = statsProvider.CacheStats()
@@ -529,6 +558,65 @@ func (s *CoordinatorService) Status(ctx context.Context) (StatusView, error) {
 		CacheMisses: misses,
 		GeneratedAt: s.now().UTC(),
 	}, nil
+}
+
+// NodeChunks returns a Storage Node's metadata and the list of opaque encrypted chunk hashes
+// (with ciphertext sizes from signed manifests) stored on that node.
+func (s *CoordinatorService) NodeChunks(ctx context.Context, nodeID string) (NodeChunksView, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return NodeChunksView{}, fmt.Errorf("%w: node id is required", ErrInvalidInput)
+	}
+	node, err := s.repo.GetNode(ctx, nodeID)
+	if err != nil {
+		return NodeChunksView{}, err
+	}
+	rawChunks, err := s.repo.ChunksOnNode(ctx, nodeID)
+	if err != nil {
+		return NodeChunksView{}, err
+	}
+
+	sizeMaps := make(map[string]map[string]int64)
+	details := make([]NodeChunkDetail, 0, len(rawChunks))
+	for _, c := range rawChunks {
+		sizes, cached := sizeMaps[c.FileIDHash]
+		if !cached {
+			if rec, ferr := s.repo.GetFile(ctx, c.FileIDHash); ferr == nil {
+				sizes = manifestChunkSizes(rec.ManifestJSON)
+			}
+			sizeMaps[c.FileIDHash] = sizes
+		}
+		details = append(details, NodeChunkDetail{
+			ChunkHash:  c.ChunkHash,
+			ChunkIndex: c.ChunkIndex,
+			FileIDHash: c.FileIDHash,
+			SizeBytes:  sizes[c.ChunkHash],
+		})
+	}
+
+	return NodeChunksView{
+		Node:   node,
+		Live:   s.isLive(node),
+		Chunks: details,
+	}, nil
+}
+
+// manifestChunkSizes extracts opaque chunk ciphertext sizes from a signed Manifest JSON.
+// Never inspects EncryptedMeta, preserving Zero-Knowledge on the Coordinator.
+func manifestChunkSizes(manifestJSON []byte) map[string]int64 {
+	if len(manifestJSON) == 0 {
+		return nil
+	}
+	var m nxcrypto.Manifest
+	if err := json.Unmarshal(manifestJSON, &m); err != nil {
+		return nil
+	}
+	chunks := m.Chunks()
+	out := make(map[string]int64, len(chunks))
+	for _, ch := range chunks {
+		out[ch.Hash] = ch.Size
+	}
+	return out
 }
 
 // RunMonitor periodically checks for timed-out Storage Nodes and reconciles under-replicated files.

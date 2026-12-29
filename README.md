@@ -117,6 +117,10 @@ GOTOOLCHAIN=local go run ./cmd/client status
 
 # Download and cryptographically verify using the printed Share Token
 GOTOOLCHAIN=local go run ./cmd/client download -id "nexus1.<token>" -out ./downloads
+
+# Or launch the Zero-Build Client Web UI Portal (Upload SSE Pipeline, Local Vault, Node Review, Log Analytics)
+GOTOOLCHAIN=local go run ./cmd/client -web -addr :8090
+# Open http://localhost:8090 (Client Portal) and http://localhost:8080/dashboard (Standalone Coordinator Dashboard)
 ```
 
 ---
@@ -135,17 +139,17 @@ Every course concept is tagged in source code with `// [SADP: ...]` comments.
 | **Creational** | **Singleton** | `internal/coordinator/config/config.go`<br>`internal/coordinator/db/sqlite.go` | Thread-safe `sync.Once` singletons for `AppConfig` (`config.Init`/`config.Get`) and the shared SQLite `*sql.DB` pool (`db.Instance`). |
 | **Creational** | **Factory Method** | `internal/crypto/factory.go` | `CryptoProviderFactory` creates configured `CryptoProvider` instances (`HybridPQCProvider`) and provides `HashID` (`H(ID)`). |
 | **Creational** | **Builder** | `internal/crypto/manifest.go` | `ManifestBuilder` fluent API (`SetFileIDHash`, `SetEncryptedMeta`, `AddChunk`, `SetVersion`, `Build`) validates all fields before producing an Ed25519-signed immutable `Manifest`. |
-| **Structural** | **Facade** | `internal/client/facade/nexus_facade.go` | `UploadFacade.Upload` and `DownloadFacade.Download` hide key derivation, chunking, STREAM encryption, PURBS padding, manifest signing/verification, Coordinator RPCs, and direct Storage Node transfers behind one method call. |
+| **Structural** | **Facade** | `internal/client/facade/nexus_facade.go` | `UploadFacade.Upload` / `UploadInput` and `DownloadFacade.Download` / `DownloadMemory` hide key derivation, metadata scrubbing, chunking, STREAM encryption, PURBS padding, manifest signing/verification, Coordinator RPCs, and direct Storage Node transfers behind one call. |
 | **Structural** | **Decorator** (Crypto) | `internal/crypto/padding.go` | `PaddingDecorator` wraps any `StreamEncryptor` to apply/strip PURBS fixed-size bucket padding (1 MiB / 5 MiB) before AEAD encryption. |
-| **Structural** | **Decorator** (HTTP Middleware) | `internal/storagenode/middleware/http_mw.go`<br>`internal/coordinator/middleware/http_mw.go` | Stackable `Chain` decorators: `LoggingMiddleware -> AuthTokenMiddleware -> RateLimitMiddleware` on Storage Nodes; `LoggingMiddleware -> RateLimitMiddleware` on Coordinator. |
+| **Structural** | **Decorator** (HTTP Middleware & Log Tap) | `internal/storagenode/middleware/http_mw.go`<br>`internal/coordinator/middleware/http_mw.go`<br>`internal/observability/log_store.go` | Stackable `Chain` HTTP decorators (`Logging -> AuthToken -> RateLimit`) and `storeTapHandler` decorating `slog.Handler` to feed `LogStore`. |
 | **Structural** | **Proxy** | `internal/coordinator/repository/caching_proxy.go` | `CachingMetadataProxy` wraps `MetadataRepository` with a TTL cache-aside layer for hot `GetFileLocations(fileIdHash)` lookups and invalidates on writes. |
 | **Behavioral** | **Strategy** | `internal/coordinator/replication/strategy.go` | Swappable `ReplicationStrategy` with `FixedReplicationStrategy` and `AdaptivePopularityStrategy` (selected via `-strategy=adaptive\|fixed`). |
 | **Behavioral** | **Observer** | `internal/coordinator/events/bus.go`<br>`internal/coordinator/replication/manager.go` | In-process `EventBus` (`Subscribe`/`Publish`) emits `NodeDownEvent` and `FileHotEvent` to `ReplicationManager` to drive asynchronous self-healing and scale-up. |
 | **Behavioral** | **State** | `internal/coordinator/state/file_state.go` | Explicit replica health lifecycle (`HealthyState`, `UnderReplicatedState`, `RepairingState`) enforcing `HEALTHY -> UNDER_REPLICATED -> REPAIRING -> HEALTHY` and rejecting invalid transitions. |
 | **Architectural** | **Coordinator-Worker & Layered Modular Monolith** | `cmd/coordinator/main.go`<br>`cmd/storagenode/main.go`<br>`internal/coordinator/` | Control Plane / Data Plane separation; strict downward Coordinator layers (`Handler -> Service -> Repository -> SQLite`). |
-| **Presentation** | **MVC (Read-Only View)** | `internal/coordinator/handler/dashboard.go`<br>`internal/coordinator/handler/templates/dashboard.html` | Embedded `html/template` View served at `GET /dashboard`, polling `GET /status` with zero business logic in the template. |
+| **Presentation** | **MVC & Zero-Knowledge Separation** | `internal/coordinator/handler/dashboard.go`<br>`internal/coordinator/handler/templates/dashboard.html`<br>`internal/client/web/server.go`<br>`internal/client/vault/store.go` | Embedded Coordinator read-only `/dashboard` (Overview, Node Chunk Inspector, Log Analytics) plus local Client Web UI (`-web -addr :8090`) & `~/.nexus/vault.json` keeping plaintext filenames/keys strictly client-side. |
 | **Resilience** | **Timeout + Retry (Backoff) + Fallback** | `internal/client/resilience/http_client.go` | `ResilientChunkFetcher` applies per-attempt context deadlines, exponential-backoff retries, SHA-256 verification, and automatic fallback across live replica URLs. |
-| **Observability** | **Structured JSON Logs & Correlation IDs** | `internal/observability/logger.go` | `slog` JSON logger propagating shared `traceId` (`X-Trace-Id`) and `fileId` (`X-File-Id`) across Client -> Coordinator -> Storage Node. |
+| **Observability** | **Structured JSON Logs, Correlation IDs & Log Analytics** | `internal/observability/logger.go`<br>`internal/observability/log_store.go` | `slog` JSON logger propagating shared `traceId` (`X-Trace-Id`) and `fileId` (`X-File-Id`) across Client -> Coordinator -> Storage Node, backed by a thread-safe 500-entry ring-buffer `LogStore` served at `GET /api/logs`. |
 
 ---
 

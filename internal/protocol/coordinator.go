@@ -11,17 +11,34 @@ const (
 	PathFilesCommit   = "/files/commit"
 	PathStatus        = "/status"
 	PathDashboard     = "/dashboard"
+	PathAPILogs       = "/api/logs"
 )
+
+// NodeChunkInfo describes a single opaque encrypted chunk stored on a Storage Node.
+// Contains only blinded hashes and ciphertext sizes — never plaintext filenames.
+type NodeChunkInfo struct {
+	ChunkHash  string `json:"chunkHash"`
+	ChunkIndex int    `json:"chunkIndex"`
+	FileIDHash string `json:"fileIdHash"`
+	SizeBytes  int64  `json:"sizeBytes"`
+}
 
 // NodeInfo describes a Storage Node's current status as exposed by Coordinator endpoints.
 type NodeInfo struct {
-	NodeID        string    `json:"nodeId"`
-	Address       string    `json:"address"`
-	Status        string    `json:"status"`
-	FreeBytes     uint64    `json:"freeBytes"`
-	ChunkCount    int       `json:"chunkCount"`
-	LastHeartbeat time.Time `json:"lastHeartbeat"`
-	Live          bool      `json:"live"`
+	NodeID        string          `json:"nodeId"`
+	Address       string          `json:"address"`
+	Status        string          `json:"status"`
+	FreeBytes     uint64          `json:"freeBytes"`
+	ChunkCount    int             `json:"chunkCount"`
+	LastHeartbeat time.Time       `json:"lastHeartbeat"`
+	Live          bool            `json:"live"`
+	StoredChunks  []NodeChunkInfo `json:"storedChunks,omitempty"`
+}
+
+// NodeChunksResponse is returned by GET /api/nodes/{id}/chunks for the Storage Nodes Inspector.
+type NodeChunksResponse struct {
+	Node   NodeInfo        `json:"node"`
+	Chunks []NodeChunkInfo `json:"chunks"`
 }
 
 // AllocateRequest asks the Coordinator for target Storage Nodes for a new file upload.

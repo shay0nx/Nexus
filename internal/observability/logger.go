@@ -39,7 +39,13 @@ type Logger struct {
 
 // NewLogger constructs a structured JSON Logger writing to w with a fixed service field.
 func NewLogger(w io.Writer, service string, level slog.Level) *Logger {
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{
+	return NewLoggerWithStore(w, service, level, nil)
+}
+
+// NewLoggerWithStore constructs a structured JSON Logger writing to w and optionally
+// teeing every emitted structured record into an in-memory ring-buffer LogStore.
+func NewLoggerWithStore(w io.Writer, service string, level slog.Level, store *LogStore) *Logger {
+	var handler slog.Handler = slog.NewJSONHandler(w, &slog.HandlerOptions{
 		Level: level,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if len(groups) > 0 {
@@ -57,6 +63,9 @@ func NewLogger(w io.Writer, service string, level slog.Level) *Logger {
 			return a
 		},
 	})
+	if store != nil {
+		handler = newStoreTapHandler(handler, store)
+	}
 	return &Logger{
 		base: slog.New(handler).With("service", service),
 	}

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"nexus/internal/coordinator/model"
@@ -38,21 +39,39 @@ type CoordinatorAPI interface {
 	CommitFile(ctx context.Context, fileIDHash string, manifestJSON []byte, chunks []service.CommittedChunk) (string, error)
 	LookupFile(ctx context.Context, fileIDHash string) (service.FileView, error)
 	Status(ctx context.Context) (service.StatusView, error)
+	NodeChunks(ctx context.Context, nodeID string) (service.NodeChunksView, error)
+}
+
+// Option configures optional Coordinator Handler dependencies.
+type Option func(*Handler)
+
+// WithLogStore attaches an in-memory ring-buffer LogStore for GET /api/logs analytics.
+func WithLogStore(store *observability.LogStore) Option {
+	return func(h *Handler) {
+		h.logStore = store
+	}
 }
 
 // [SADP: SRP - Single Responsibility Principle]
 // Handler exposes the Coordinator's REST API endpoints.
 type Handler struct {
-	api    CoordinatorAPI
-	logger *observability.Logger
+	api      CoordinatorAPI
+	logger   *observability.Logger
+	logStore *observability.LogStore
 }
 
-// New constructs a Handler with its CoordinatorAPI and Logger injected.
-func New(api CoordinatorAPI, logger *observability.Logger) *Handler {
-	return &Handler{
+// New constructs a Handler with its CoordinatorAPI, Logger, and optional dependencies injected.
+func New(api CoordinatorAPI, logger *observability.Logger, opts ...Option) *Handler {
+	h := &Handler{
 		api:    api,
 		logger: logger,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 // Register mounts all Coordinator HTTP routes onto mux.
@@ -64,6 +83,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /files/commit", h.handleCommit)
 	mux.HandleFunc("GET /files/{idHash}", h.handleLookupFile)
 	mux.HandleFunc("GET /status", h.handleStatus)
+	mux.HandleFunc("GET /api/nodes/{id}/chunks", h.handleNodeChunks)
+	mux.HandleFunc("GET /api/logs", h.handleLogs)
 	mux.HandleFunc("GET /dashboard", h.handleDashboard)
 }
 
@@ -214,6 +235,18 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	nodes := make([]protocol.NodeInfo, 0, len(st.Nodes))
 	for _, nv := range st.Nodes {
+		var stored []protocol.NodeChunkInfo
+		if len(nv.StoredChunks) > 0 {
+			stored = make([]protocol.NodeChunkInfo, 0, len(nv.StoredChunks))
+			for _, c := range nv.StoredChunks {
+				stored = append(stored, protocol.NodeChunkInfo{
+					ChunkHash:  c.ChunkHash,
+					ChunkIndex: c.ChunkIndex,
+					FileIDHash: c.FileIDHash,
+					SizeBytes:  c.SizeBytes,
+				})
+			}
+		}
 		nodes = append(nodes, protocol.NodeInfo{
 			NodeID:        nv.Node.ID,
 			Address:       nv.Node.Address,
@@ -222,6 +255,7 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 			ChunkCount:    nv.Node.ChunkCount,
 			LastHeartbeat: nv.Node.LastHeartbeat,
 			Live:          nv.Live,
+			StoredChunks:  stored,
 		})
 	}
 
@@ -250,6 +284,67 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		},
 		GeneratedAt: st.GeneratedAt,
 	})
+}
+
+func (h *Handler) handleNodeChunks(w http.ResponseWriter, r *http.Request) {
+	nodeID := r.PathValue("id")
+	view, err := h.api.NodeChunks(r.Context(), nodeID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	chunks := make([]protocol.NodeChunkInfo, 0, len(view.Chunks))
+	for _, c := range view.Chunks {
+		chunks = append(chunks, protocol.NodeChunkInfo{
+			ChunkHash:  c.ChunkHash,
+			ChunkIndex: c.ChunkIndex,
+			FileIDHash: c.FileIDHash,
+			SizeBytes:  c.SizeBytes,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, protocol.NodeChunksResponse{
+		Node: protocol.NodeInfo{
+			NodeID:        view.Node.ID,
+			Address:       view.Node.Address,
+			Status:        string(view.Node.Status),
+			FreeBytes:     view.Node.FreeBytes,
+			ChunkCount:    view.Node.ChunkCount,
+			LastHeartbeat: view.Node.LastHeartbeat,
+			Live:          view.Live,
+		},
+		Chunks: chunks,
+	})
+}
+
+func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if h.logStore == nil {
+		writeJSON(w, http.StatusOK, observability.LogQueryResult{
+			Entries: []observability.LogEntry{},
+		})
+		return
+	}
+
+	q := r.URL.Query()
+	failedRaw := strings.ToLower(strings.TrimSpace(q.Get("failed")))
+	failedOnly := failedRaw == "true" || failedRaw == "1"
+
+	limit := 0
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+			limit = n
+		}
+	}
+
+	res := h.logStore.Query(observability.LogFilter{
+		Level:      q.Get("level"),
+		FailedOnly: failedOnly,
+		TraceID:    q.Get("traceId"),
+		Query:      q.Get("q"),
+		Limit:      limit,
+	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
