@@ -60,3 +60,11 @@ type FileLocations struct {
 	File   FileRecord
 	Chunks []ChunkReplicas
 }
+
+// NodeChunk identifies an opaque encrypted chunk stored on a specific Storage Node.
+type NodeChunk struct {
+	NodeID     string
+	FileIDHash string
+	ChunkIndex int
+	ChunkHash  string
+}

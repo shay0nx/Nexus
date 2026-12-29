@@ -10,17 +10,23 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"nexus/internal/client/facade"
 	"nexus/internal/client/resilience"
+	"nexus/internal/client/vault"
+	clientweb "nexus/internal/client/web"
 	nxcrypto "nexus/internal/crypto"
 	"nexus/internal/observability"
 	"nexus/internal/protocol"
@@ -38,11 +44,23 @@ func main() {
 	globalCoord := globalFS.String("coordinator", defaultCoord, "Coordinator base URL")
 	globalToken := globalFS.String("token", defaultToken, "shared Bearer token for Storage Nodes")
 	globalQuiet := globalFS.Bool("quiet", false, "suppress structured JSON logs on stderr")
+	globalWeb := globalFS.Bool("web", false, "launch the local zero-build Client Web UI portal")
+	globalAddr := globalFS.String("addr", ":8090", "listen address for -web mode (default: :8090)")
+	globalVault := globalFS.String("vault", "", "path to local client vault JSON (default: ~/.nexus/vault.json)")
 	globalFS.Usage = printUsage
 
 	if err := globalFS.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
+
+	if *globalWeb {
+		if err := runWeb(*globalAddr, *globalCoord, *globalToken, *globalVault, *globalQuiet); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	args := globalFS.Args()
 	if len(args) == 0 {
 		printUsage()
@@ -60,6 +78,8 @@ func main() {
 		err = runDownload(subArgs, *globalCoord, *globalToken, *globalQuiet)
 	case "status":
 		err = runStatus(subArgs, *globalCoord, *globalQuiet)
+	case "web":
+		err = runWebSubcommand(subArgs, *globalAddr, *globalCoord, *globalToken, *globalVault, *globalQuiet)
 	case "-h", "--help", "help":
 		printUsage()
 		return
@@ -269,16 +289,93 @@ func humanBytes(b uint64) string {
 	}
 }
 
+func runWebSubcommand(args []string, defaultAddr, defaultCoord, defaultToken, defaultVault string, defaultQuiet bool) error {
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	addr := fs.String("addr", defaultAddr, "HTTP listen address for the Client Web UI")
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	token := fs.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	vaultPath := fs.String("vault", defaultVault, "path to local client vault JSON (default: ~/.nexus/vault.json)")
+	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return runWeb(*addr, *coordURL, *token, *vaultPath, *quiet)
+}
+
+// [SADP: MVC / Presentation Layer & Zero-Knowledge Separation]
+// runWeb serves the local zero-build Client Web UI on the user's machine so plaintext
+// filenames, file contents, and encryption keys never touch the Coordinator.
+func runWeb(addr, coordURL, token, vaultPath string, quiet bool) error {
+	logger := newClientLogger(quiet)
+	vaultStore, err := vault.NewStore(vaultPath)
+	if err != nil {
+		return err
+	}
+
+	factory := nxcrypto.NewCryptoProviderFactory()
+	webSrv := clientweb.NewServer(clientweb.Config{
+		CoordinatorURL: coordURL,
+		NodeToken:      token,
+		ChunkSize:      facade.DefaultChunkSize,
+	}, factory, vaultStore, logger)
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           webSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      0, // Disabled so long-lived SSE upload streams never time out.
+		IdleTimeout:       120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	displayURL := addr
+	if strings.HasPrefix(displayURL, ":") {
+		displayURL = "http://localhost" + displayURL
+	} else if !strings.HasPrefix(displayURL, "http://") && !strings.HasPrefix(displayURL, "https://") {
+		displayURL = "http://" + displayURL
+	}
+
+	fmt.Printf("NEXUS Client Web UI listening on %s\n", displayURL)
+	fmt.Printf("  Coordinator: %s\n", coordURL)
+	fmt.Printf("  Local Vault: %s\n", vaultStore.Path())
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
+
 func printUsage() {
 	fmt.Fprint(os.Stderr, `NEXUS Zero-Knowledge Post-Quantum Distributed Storage Client
 
 Usage:
   client [global flags] <command> [command flags]
+  client -web [-addr :8090] [-coordinator URL] [-token TOK] [-vault PATH]
 
 Commands:
   upload    -file <path> [-pad] [-chunk-size 262144] [-coordinator URL] [-token TOK]
   download  -id <shareToken> [-out <dir>] [-coordinator URL] [-token TOK]
   status    [-coordinator URL]
+  web       [-addr :8090] [-coordinator URL] [-token TOK] [-vault PATH]
 
 Environment Variables:
   NEXUS_COORDINATOR   Default Coordinator URL (default: http://localhost:8080)

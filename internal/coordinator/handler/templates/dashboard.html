@@ -6,10 +6,10 @@
   <title>{{.Title}}</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --surface-alt: #162033;
-      --border: #334155;
+      --bg: #0b1120;
+      --surface: #131c31;
+      --surface-alt: #0f172a;
+      --border: #26344d;
       --text: #f1f5f9;
       --muted: #94a3b8;
       --green: #22c55e;
@@ -35,32 +35,24 @@
       line-height: 1.5;
     }
 
-    .container {
-      max-width: 1180px;
-      margin: 0 auto;
-    }
+    body.embedded { padding: 14px; }
+    body.embedded .top-header,
+    body.embedded .zk-banner,
+    body.embedded footer { display: none; }
 
-    header {
+    .container { max-width: 1220px; margin: 0 auto; }
+
+    .top-header {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
 
-    .title-group h1 {
-      margin: 0;
-      font-size: 1.45rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }
-
-    .subtitle {
-      margin: 4px 0 0;
-      color: var(--muted);
-      font-size: 0.88rem;
-    }
+    .title-group h1 { margin: 0; font-size: 1.42rem; font-weight: 700; letter-spacing: -0.01em; }
+    .subtitle { margin: 3px 0 0; color: var(--muted); font-size: 0.86rem; }
 
     .poll-pill {
       display: inline-flex;
@@ -81,11 +73,7 @@
       background: var(--green);
       box-shadow: 0 0 8px var(--green);
     }
-
-    .dot.error {
-      background: var(--red);
-      box-shadow: 0 0 8px var(--red);
-    }
+    .dot.error { background: var(--red); box-shadow: 0 0 8px var(--red); }
 
     .zk-banner {
       background: var(--surface-alt);
@@ -93,166 +81,211 @@
       border-left: 3px solid var(--blue);
       border-radius: 8px;
       padding: 10px 14px;
-      margin-bottom: 20px;
+      margin-bottom: 16px;
       font-size: 0.84rem;
       color: var(--muted);
     }
+    .zk-banner strong { color: var(--text); }
 
-    .zk-banner strong {
-      color: var(--text);
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
     }
+
+    .tab-btn {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 15px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--text); border-color: var(--blue); }
+    .tab-btn.active {
+      background: var(--blue-bg);
+      color: var(--blue);
+      border-color: var(--blue);
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
 
     .cards {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 14px;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
     }
 
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 16px 18px;
+      padding: 15px 18px;
     }
-
     .card-label {
-      font-size: 0.78rem;
+      font-size: 0.74rem;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--muted);
       margin-bottom: 6px;
     }
-
-    .card-value {
-      font-size: 1.75rem;
-      font-weight: 700;
-      line-height: 1.2;
-    }
-
-    .card-sub {
-      margin-top: 4px;
-      font-size: 0.8rem;
-      color: var(--muted);
-    }
+    .card-value { font-size: 1.7rem; font-weight: 700; line-height: 1.2; }
+    .card-sub { margin-top: 4px; font-size: 0.8rem; color: var(--muted); }
 
     .val-green { color: var(--green); }
     .val-red { color: var(--red); }
+    .val-amber { color: var(--amber); }
+    .val-blue { color: var(--blue); }
     .val-purple { color: var(--purple); }
 
     section {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
       overflow: hidden;
     }
 
     .section-header {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      padding: 14px 18px;
+      gap: 10px;
+      padding: 13px 18px;
       border-bottom: 1px solid var(--border);
       background: var(--surface-alt);
     }
+    .section-header h2 { margin: 0; font-size: 0.98rem; font-weight: 600; }
+    .section-meta { font-size: 0.8rem; color: var(--muted); }
 
-    .section-header h2 {
-      margin: 0;
-      font-size: 1rem;
-      font-weight: 600;
-    }
+    .table-wrap { overflow-x: auto; }
 
-    .section-meta {
-      font-size: 0.8rem;
-      color: var(--muted);
-    }
-
-    .table-wrap {
-      overflow-x: auto;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.88rem;
-    }
-
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
     th {
       text-align: left;
-      padding: 10px 16px;
-      font-size: 0.75rem;
+      padding: 10px 14px;
+      font-size: 0.73rem;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--muted);
       border-bottom: 1px solid var(--border);
       white-space: nowrap;
     }
-
     td {
-      padding: 11px 16px;
-      border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(38, 52, 77, 0.55);
       vertical-align: middle;
     }
-
-    tr:last-child td {
-      border-bottom: none;
-    }
+    tr:last-child td { border-bottom: none; }
+    tbody tr.clickable { cursor: pointer; }
+    tbody tr.clickable:hover { background: rgba(56, 189, 248, 0.07); }
 
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.83rem;
+      font-size: 0.82rem;
     }
 
     .badge {
       display: inline-block;
       padding: 3px 9px;
       border-radius: 999px;
-      font-size: 0.74rem;
+      font-size: 0.72rem;
       font-weight: 600;
       letter-spacing: 0.03em;
     }
+    .badge-online, .badge-healthy, .badge-info { color: var(--green); background: var(--green-bg); }
+    .badge-offline, .badge-error { color: var(--red); background: var(--red-bg); }
+    .badge-under, .badge-warn { color: var(--amber); background: var(--amber-bg); }
+    .badge-repairing, .badge-debug { color: var(--blue); background: var(--blue-bg); }
 
-    .badge-online, .badge-healthy {
-      color: var(--green);
-      background: var(--green-bg);
-    }
+    .bar-cell { display: flex; align-items: center; gap: 10px; min-width: 110px; }
+    .bar-track { flex: 1; height: 6px; background: rgba(148, 163, 184, 0.18); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--blue); border-radius: 999px; transition: width 0.25s ease; }
 
-    .badge-offline {
-      color: var(--red);
-      background: var(--red-bg);
-    }
-
-    .badge-under {
-      color: var(--amber);
-      background: var(--amber-bg);
-    }
-
-    .badge-repairing {
-      color: var(--blue);
-      background: var(--blue-bg);
-    }
-
-    .bar-cell {
+    .node-pills {
       display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 14px 18px;
+    }
+    .node-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    .node-pill:hover { border-color: var(--blue); }
+    .node-pill.selected { border-color: var(--blue); background: var(--blue-bg); }
+
+    .filters-bar {
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
-      min-width: 120px;
+      padding: 13px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
     }
 
-    .bar-track {
-      flex: 1;
-      height: 6px;
-      background: rgba(148, 163, 184, 0.18);
-      border-radius: 999px;
-      overflow: hidden;
+    .filters-bar input[type="text"],
+    .filters-bar select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 11px;
+      font-size: 0.84rem;
+    }
+    .filters-bar input[type="text"] { min-width: 220px; flex: 1; }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 0.83rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-label.active {
+      border-color: var(--red);
+      background: var(--red-bg);
+      color: #fecaca;
     }
 
-    .bar-fill {
-      height: 100%;
-      background: var(--blue);
-      border-radius: 999px;
-      transition: width 0.25s ease;
+    .btn-sm {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+    .btn-sm:hover { border-color: var(--blue); color: var(--blue); }
+
+    .trace-link {
+      color: var(--blue);
+      cursor: pointer;
+      text-decoration: underline dotted;
     }
 
     .empty-row td {
@@ -270,9 +303,14 @@
     }
   </style>
 </head>
-<body data-status-url="{{.StatusEndpoint}}" data-poll-ms="{{.PollIntervalMs}}">
+<body
+  data-status-url="{{.StatusEndpoint}}"
+  data-logs-url="{{.LogsEndpoint}}"
+  data-node-chunks-prefix="{{.NodeChunksPrefix}}"
+  data-poll-ms="{{.PollIntervalMs}}"
+>
   <div class="container">
-    <header>
+    <header class="top-header">
       <div class="title-group">
         <h1>{{.Title}}</h1>
         <p class="subtitle">Post-Quantum Zero-Knowledge Distributed Storage &middot; Control Plane Monitor</p>
@@ -284,78 +322,211 @@
     </header>
 
     <div class="zk-banner">
-      <strong>Zero-Knowledge Control Plane:</strong> The Coordinator stores only blinded SHA-256 identifiers (<span class="mono">H(ID)</span>), encrypted manifests, and replica placement maps. No plaintext filenames, file contents, or decryption keys ever exist on this server.
+      <strong>Zero-Knowledge Control Plane:</strong> The Coordinator stores only blinded SHA-256 identifiers (<span class="mono">H(ID)</span>), opaque ciphertext chunk hashes, and replica placement maps. No plaintext filenames, file contents, or decryption keys ever exist on this server.
     </div>
 
-    <div class="cards">
-      <div class="card">
-        <div class="card-label">Online Nodes</div>
-        <div class="card-value val-green" id="card-online">&mdash;</div>
-        <div class="card-sub" id="card-total-nodes">0 registered</div>
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="overview">Overview / Node Review</button>
+      <button class="tab-btn" data-tab="inspector">Storage Nodes Inspector</button>
+      <button class="tab-btn" data-tab="logs">Log Analytics</button>
+    </nav>
+
+    <!-- TAB 1: Overview / Node Review -->
+    <div id="tab-overview" class="tab-panel active">
+      <div class="cards">
+        <div class="card">
+          <div class="card-label">Online Nodes</div>
+          <div class="card-value val-green" id="card-online">&mdash;</div>
+          <div class="card-sub" id="card-total-nodes">0 registered</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Offline Nodes</div>
+          <div class="card-value" id="card-offline">&mdash;</div>
+          <div class="card-sub">Heartbeat timeout monitor</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Total Files</div>
+          <div class="card-value" id="card-files">&mdash;</div>
+          <div class="card-sub" id="card-cache">Proxy cache: 0 hits / 0 misses</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Active Strategy</div>
+          <div class="card-value val-purple" id="card-strategy">&mdash;</div>
+          <div class="card-sub" id="card-bounds">Replicas: &mdash;</div>
+        </div>
       </div>
-      <div class="card">
-        <div class="card-label">Offline Nodes</div>
-        <div class="card-value" id="card-offline">&mdash;</div>
-        <div class="card-sub">Heartbeat timeout &gt; 8s</div>
-      </div>
-      <div class="card">
-        <div class="card-label">Total Files</div>
-        <div class="card-value" id="card-files">&mdash;</div>
-        <div class="card-sub" id="card-cache">Proxy cache: 0 hits / 0 misses</div>
-      </div>
-      <div class="card">
-        <div class="card-label">Active Strategy</div>
-        <div class="card-value val-purple" id="card-strategy">&mdash;</div>
-        <div class="card-sub" id="card-bounds">Replicas: &mdash;</div>
-      </div>
+
+      <section>
+        <div class="section-header">
+          <h2>Storage Nodes</h2>
+          <span class="section-meta" id="nodes-meta">Click any node to inspect stored chunk hashes</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Node ID</th>
+                <th>URL</th>
+                <th>Status</th>
+                <th>Free Space</th>
+                <th>Chunk Count</th>
+                <th>Last Heartbeat</th>
+                <th>Inspect</th>
+              </tr>
+            </thead>
+            <tbody id="nodes-tbody">
+              <tr class="empty-row"><td colspan="7">Loading cluster nodes&hellip;</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <div class="section-header">
+          <h2>Files &amp; Replicas</h2>
+          <span class="section-meta" id="files-meta">0 files</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Blinded File ID (H(ID))</th>
+                <th>Chunks</th>
+                <th>Access Count</th>
+                <th>Current vs. Target Replicas</th>
+                <th>Health State</th>
+              </tr>
+            </thead>
+            <tbody id="files-tbody">
+              <tr class="empty-row"><td colspan="5">Loading file metadata&hellip;</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
 
-    <section>
-      <div class="section-header">
-        <h2>Storage Nodes</h2>
-        <span class="section-meta" id="nodes-meta">0 nodes</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Node ID</th>
-              <th>URL</th>
-              <th>Status</th>
-              <th>Free Space</th>
-              <th>Chunk Count</th>
-              <th>Last Heartbeat</th>
-            </tr>
-          </thead>
-          <tbody id="nodes-tbody">
-            <tr class="empty-row"><td colspan="6">Loading cluster nodes&hellip;</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <!-- TAB 2: Storage Nodes Inspector -->
+    <div id="tab-inspector" class="tab-panel">
+      <section>
+        <div class="section-header">
+          <h2>Select a Storage Node</h2>
+          <span class="section-meta">Opaque ciphertext blobs only &middot; Zero plaintext filenames</span>
+        </div>
+        <div class="node-pills" id="inspector-node-pills">
+          <span class="section-meta">Waiting for registered nodes&hellip;</span>
+        </div>
+      </section>
 
-    <section>
-      <div class="section-header">
-        <h2>Files &amp; Replicas</h2>
-        <span class="section-meta" id="files-meta">0 files</span>
+      <div class="cards" id="inspector-summary" style="display:none;">
+        <div class="card">
+          <div class="card-label">Selected Node</div>
+          <div class="card-value mono" style="font-size:1.3rem;" id="insp-node-id">&mdash;</div>
+          <div class="card-sub mono" id="insp-node-addr">&mdash;</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Status</div>
+          <div class="card-value" id="insp-node-status">&mdash;</div>
+          <div class="card-sub" id="insp-node-hb">Heartbeat: &mdash;</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Free Disk Space</div>
+          <div class="card-value val-blue" id="insp-node-free">&mdash;</div>
+          <div class="card-sub">Reported via node heartbeat</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Opaque Chunks Held</div>
+          <div class="card-value val-purple" id="insp-node-chunks">&mdash;</div>
+          <div class="card-sub" id="insp-node-total-bytes">0 B total ciphertext</div>
+        </div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Blinded File ID (H(ID))</th>
-              <th>Chunks</th>
-              <th>Access Count</th>
-              <th>Current vs. Target Replicas</th>
-              <th>Health State</th>
-            </tr>
-          </thead>
-          <tbody id="files-tbody">
-            <tr class="empty-row"><td colspan="5">Loading file metadata&hellip;</td></tr>
-          </tbody>
-        </table>
+
+      <section>
+        <div class="section-header">
+          <h2 id="insp-table-title">Stored Opaque Chunks</h2>
+          <span class="section-meta" id="insp-table-meta">Select a node above</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>SHA-256 Chunk Hash</th>
+                <th>Chunk Index</th>
+                <th>Ciphertext Size</th>
+                <th>Blinded File H(ID)</th>
+                <th>Copy</th>
+              </tr>
+            </thead>
+            <tbody id="insp-chunks-tbody">
+              <tr class="empty-row"><td colspan="5">Select a Storage Node to view its stored opaque chunk hashes.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- TAB 3: Log Analytics -->
+    <div id="tab-logs" class="tab-panel">
+      <div class="cards">
+        <div class="card">
+          <div class="card-label">Total Logged Events</div>
+          <div class="card-value" id="log-stat-total">0</div>
+          <div class="card-sub">In-memory ring buffer (cap 500)</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Errors / Failed</div>
+          <div class="card-value" id="log-stat-errors">0</div>
+          <div class="card-sub">level=ERROR or HTTP status &ge; 400</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Error Rate</div>
+          <div class="card-value" id="log-stat-rate">0%</div>
+          <div class="card-sub">Across buffered entries</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Avg Latency</div>
+          <div class="card-value val-blue" id="log-stat-latency">0 ms</div>
+          <div class="card-sub">HTTP request latency average</div>
+        </div>
       </div>
-    </section>
+
+      <section>
+        <div class="filters-bar">
+          <input type="text" id="log-search" placeholder="Search traceId, fileId, path, or message..." />
+          <input type="text" id="log-trace-filter" placeholder="Filter exact/partial traceId..." style="max-width:220px;" />
+          <select id="log-level-filter">
+            <option value="">All Levels</option>
+            <option value="INFO">INFO</option>
+            <option value="WARN">WARN</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+          <label class="toggle-label" id="log-failed-label">
+            <input type="checkbox" id="log-failed-only" />
+            <span>Failed Requests Only</span>
+          </label>
+          <button class="btn-sm" id="log-clear-btn" type="button">Reset Filters</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Level</th>
+                <th>Component</th>
+                <th>Message / Route</th>
+                <th>Status</th>
+                <th>Latency</th>
+                <th>Trace ID</th>
+                <th>File H(ID)</th>
+              </tr>
+            </thead>
+            <tbody id="logs-tbody">
+              <tr class="empty-row"><td colspan="8">Loading structured logs&hellip;</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
 
     <footer>
       Read-only MVC View polling <span class="mono" id="footer-endpoint">/status</span> &middot; Last updated: <span id="last-updated">&mdash;</span>
@@ -365,9 +536,20 @@
   <script>
     (function () {
       const statusURL = document.body.dataset.statusUrl || "/status";
+      const logsURL = document.body.dataset.logsUrl || "/api/logs";
+      const nodeChunksPrefix = document.body.dataset.nodeChunksPrefix || "/api/nodes/";
       const pollMs = parseInt(document.body.dataset.pollMs || "2000", 10);
 
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get("embed") === "1") {
+        document.body.classList.add("embedded");
+      }
+
       document.getElementById("footer-endpoint").textContent = statusURL;
+
+      let activeTab = "overview";
+      let latestStatus = null;
+      let selectedNodeId = null;
 
       function escapeHtml(str) {
         return String(str)
@@ -399,6 +581,12 @@
         return min + "m " + rem + "s ago";
       }
 
+      function formatTime(isoTimestamp) {
+        const d = new Date(isoTimestamp);
+        if (Number.isNaN(d.getTime())) return isoTimestamp || "";
+        return d.toLocaleTimeString();
+      }
+
       function truncateHash(h) {
         if (!h || h.length <= 20) return h || "";
         return h.slice(0, 12) + "\u2026" + h.slice(-6);
@@ -411,13 +599,137 @@
         return '<span class="badge badge-under">' + escapeHtml(s) + '</span>';
       }
 
-      function render(data) {
+      function levelBadge(level) {
+        const l = String(level || "INFO").toUpperCase();
+        if (l === "ERROR") return '<span class="badge badge-error">ERROR</span>';
+        if (l === "WARN") return '<span class="badge badge-warn">WARN</span>';
+        if (l === "DEBUG") return '<span class="badge badge-debug">DEBUG</span>';
+        return '<span class="badge badge-info">' + escapeHtml(l) + '</span>';
+      }
+
+      function switchTab(tabName) {
+        activeTab = tabName;
+        document.querySelectorAll(".tab-btn").forEach(function (btn) {
+          btn.classList.toggle("active", btn.dataset.tab === tabName);
+        });
+        document.querySelectorAll(".tab-panel").forEach(function (panel) {
+          panel.classList.toggle("active", panel.id === "tab-" + tabName);
+        });
+        if (tabName === "inspector" && selectedNodeId) {
+          loadNodeChunks(selectedNodeId);
+        } else if (tabName === "logs") {
+          pollLogs();
+        }
+      }
+
+      document.querySelectorAll(".tab-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          switchTab(btn.dataset.tab);
+        });
+      });
+
+      function selectNode(nodeId, jumpToInspector) {
+        selectedNodeId = nodeId;
+        renderInspectorPills();
+        if (jumpToInspector) {
+          switchTab("inspector");
+        } else {
+          loadNodeChunks(nodeId);
+        }
+      }
+
+      function renderInspectorPills() {
+        const container = document.getElementById("inspector-node-pills");
+        const nodes = latestStatus && Array.isArray(latestStatus.nodes) ? latestStatus.nodes : [];
+        if (nodes.length === 0) {
+          container.innerHTML = '<span class="section-meta">No Storage Nodes registered yet.</span>';
+          return;
+        }
+        if (!selectedNodeId) {
+          selectedNodeId = nodes[0].nodeId;
+        }
+        container.innerHTML = nodes.map(function (n) {
+          const cls = "node-pill" + (n.nodeId === selectedNodeId ? " selected" : "");
+          const dot = n.live ? '<span class="dot"></span>' : '<span class="dot error"></span>';
+          return '<button type="button" class="' + cls + '" data-node-id="' + escapeHtml(n.nodeId) + '">' +
+            dot + '<span class="mono">' + escapeHtml(n.nodeId) + '</span>' +
+            '<span class="section-meta">(' + escapeHtml(n.chunkCount) + ')</span></button>';
+        }).join("");
+
+        container.querySelectorAll(".node-pill").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            selectNode(btn.dataset.nodeId, false);
+          });
+        });
+      }
+
+      async function loadNodeChunks(nodeId) {
+        if (!nodeId) return;
+        const url = nodeChunksPrefix + encodeURIComponent(nodeId) + "/chunks";
+        try {
+          const resp = await fetch(url, { cache: "no-store" });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          renderNodeInspector(data);
+        } catch (err) {
+          document.getElementById("insp-chunks-tbody").innerHTML =
+            '<tr class="empty-row"><td colspan="5">Failed to load chunks: ' + escapeHtml(err.message) + '</td></tr>';
+        }
+      }
+
+      function renderNodeInspector(data) {
+        const n = data.node || {};
+        const chunks = Array.isArray(data.chunks) ? data.chunks : [];
+        document.getElementById("inspector-summary").style.display = "grid";
+        document.getElementById("insp-node-id").textContent = n.nodeId || "—";
+        document.getElementById("insp-node-addr").textContent = n.address || "—";
+        document.getElementById("insp-node-status").innerHTML = n.live
+          ? '<span class="badge badge-online">ONLINE</span>'
+          : '<span class="badge badge-offline">OFFLINE</span>';
+        document.getElementById("insp-node-hb").textContent = "Last heartbeat: " + formatAge(n.lastHeartbeat);
+        document.getElementById("insp-node-free").textContent = humanBytes(n.freeBytes);
+        document.getElementById("insp-node-chunks").textContent = String(chunks.length);
+
+        let totalBytes = 0;
+        for (const c of chunks) totalBytes += (c.sizeBytes || 0);
+        document.getElementById("insp-node-total-bytes").textContent = humanBytes(totalBytes) + " total ciphertext";
+
+        document.getElementById("insp-table-title").textContent = "Stored Opaque Chunks on " + (n.nodeId || "");
+        document.getElementById("insp-table-meta").textContent = chunks.length + " chunk(s)";
+
+        const tbody = document.getElementById("insp-chunks-tbody");
+        if (chunks.length === 0) {
+          tbody.innerHTML = '<tr class="empty-row"><td colspan="5">No chunks recorded on this node yet.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = chunks.map(function (c) {
+          return "<tr>" +
+            '<td class="mono" title="' + escapeHtml(c.chunkHash) + '">' + escapeHtml(c.chunkHash) + "</td>" +
+            '<td class="mono">#' + escapeHtml(c.chunkIndex) + "</td>" +
+            '<td class="mono">' + escapeHtml(c.sizeBytes > 0 ? humanBytes(c.sizeBytes) : "—") + "</td>" +
+            '<td class="mono" title="' + escapeHtml(c.fileIdHash) + '">' + escapeHtml(truncateHash(c.fileIdHash)) + "</td>" +
+            '<td><button type="button" class="btn-sm copy-hash" data-copy="' + escapeHtml(c.chunkHash) + '">Copy</button></td>' +
+            "</tr>";
+        }).join("");
+
+        tbody.querySelectorAll(".copy-hash").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(btn.dataset.copy).then(function () {
+                btn.textContent = "Copied";
+                setTimeout(function () { btn.textContent = "Copy"; }, 1200);
+              });
+            }
+          });
+        });
+      }
+
+      function renderStatus(data) {
+        latestStatus = data;
         const nodes = Array.isArray(data.nodes) ? data.nodes : [];
         const files = Array.isArray(data.files) ? data.files : [];
 
-        let online = 0;
-        let offline = 0;
-        let maxChunks = 0;
+        let online = 0, offline = 0, maxChunks = 0;
         for (const n of nodes) {
           if (n.live) online++; else offline++;
           if ((n.chunkCount || 0) > maxChunks) maxChunks = n.chunkCount;
@@ -438,10 +750,10 @@
         document.getElementById("card-strategy").textContent = (data.strategy || "unknown").toUpperCase();
         document.getElementById("card-bounds").textContent = "Replicas: " + (data.minReplicas || 0) + ".." + (data.maxReplicas || 0);
 
-        document.getElementById("nodes-meta").textContent = online + " online / " + nodes.length + " total";
+        document.getElementById("nodes-meta").textContent = online + " online / " + nodes.length + " total \u2022 Click a node to inspect chunks";
         const nodesTbody = document.getElementById("nodes-tbody");
         if (nodes.length === 0) {
-          nodesTbody.innerHTML = '<tr class="empty-row"><td colspan="6">No Storage Nodes registered yet.</td></tr>';
+          nodesTbody.innerHTML = '<tr class="empty-row"><td colspan="7">No Storage Nodes registered yet.</td></tr>';
         } else {
           nodesTbody.innerHTML = nodes.map(function (n) {
             const pct = maxChunks > 0 ? Math.round(((n.chunkCount || 0) / maxChunks) * 100) : 0;
@@ -449,16 +761,23 @@
               ? '<span class="badge badge-online">ONLINE</span>'
               : '<span class="badge badge-offline">OFFLINE</span>';
             return (
-              "<tr>" +
+              '<tr class="clickable" data-node-id="' + escapeHtml(n.nodeId) + '">' +
                 '<td class="mono"><strong>' + escapeHtml(n.nodeId) + "</strong></td>" +
                 '<td class="mono">' + escapeHtml(n.address) + "</td>" +
                 "<td>" + badge + "</td>" +
                 "<td>" + escapeHtml(humanBytes(n.freeBytes)) + "</td>" +
                 '<td><div class="bar-cell"><span class="mono">' + escapeHtml(n.chunkCount) + '</span><div class="bar-track"><div class="bar-fill" style="width:' + pct + '%"></div></div></div></td>' +
                 '<td class="mono">' + escapeHtml(formatAge(n.lastHeartbeat)) + "</td>" +
+                '<td><button type="button" class="btn-sm">Chunks &rarr;</button></td>' +
               "</tr>"
             );
           }).join("");
+
+          nodesTbody.querySelectorAll("tr.clickable").forEach(function (tr) {
+            tr.addEventListener("click", function () {
+              selectNode(tr.dataset.nodeId, true);
+            });
+          });
         }
 
         document.getElementById("files-meta").textContent = files.length + " blinded file(s)";
@@ -481,22 +800,116 @@
           }).join("");
         }
 
+        renderInspectorPills();
+        if (activeTab === "inspector" && selectedNodeId) {
+          loadNodeChunks(selectedNodeId);
+        }
+
         document.getElementById("poll-dot").className = "dot";
         document.getElementById("poll-text").textContent = "LIVE \u2022 Polling every " + (pollMs / 1000) + "s";
         document.getElementById("last-updated").textContent = new Date().toLocaleTimeString();
       }
 
+      async function pollLogs() {
+        const params = new URLSearchParams();
+        const level = document.getElementById("log-level-filter").value;
+        const failed = document.getElementById("log-failed-only").checked;
+        const traceId = document.getElementById("log-trace-filter").value.trim();
+        const q = document.getElementById("log-search").value.trim();
+        if (level) params.set("level", level);
+        if (failed) params.set("failed", "true");
+        if (traceId) params.set("traceId", traceId);
+        if (q) params.set("q", q);
+
+        document.getElementById("log-failed-label").classList.toggle("active", failed);
+
+        const target = logsURL + (params.toString() ? "?" + params.toString() : "");
+        try {
+          const resp = await fetch(target, { cache: "no-store" });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          renderLogs(data);
+        } catch (err) {
+          document.getElementById("logs-tbody").innerHTML =
+            '<tr class="empty-row"><td colspan="8">Failed to load logs: ' + escapeHtml(err.message) + '</td></tr>';
+        }
+      }
+
+      function renderLogs(data) {
+        const stats = data.stats || {};
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+
+        document.getElementById("log-stat-total").textContent = String(stats.total || 0);
+        const errEl = document.getElementById("log-stat-errors");
+        errEl.textContent = String(stats.errors || 0);
+        errEl.className = "card-value" + ((stats.errors || 0) > 0 ? " val-red" : " val-green");
+
+        const rateEl = document.getElementById("log-stat-rate");
+        rateEl.textContent = (stats.errorRate || 0).toFixed(2) + "%";
+        rateEl.className = "card-value" + ((stats.errorRate || 0) > 0 ? " val-amber" : " val-green");
+
+        document.getElementById("log-stat-latency").textContent = (stats.avgLatencyMs || 0).toFixed(2) + " ms";
+
+        const tbody = document.getElementById("logs-tbody");
+        if (entries.length === 0) {
+          tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No matching structured log entries.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = entries.map(function (e) {
+          const route = e.method && e.path ? '<span class="mono">' + escapeHtml(e.method + " " + e.path) + "</span> &middot; " : "";
+          const statusCell = e.status
+            ? '<span class="badge ' + (e.status >= 400 ? "badge-error" : "badge-online") + '">' + escapeHtml(e.status) + "</span>"
+            : '<span class="section-meta">&mdash;</span>';
+          const latCell = e.latencyMs ? escapeHtml(e.latencyMs.toFixed(2) + " ms") : "&mdash;";
+          const tid = e.traceId || "none";
+          const shortTid = tid.length > 14 ? tid.slice(0, 12) + "\u2026" : tid;
+          const fid = e.fileId ? truncateHash(e.fileId) : "\u2014";
+          return "<tr>" +
+            '<td class="mono">' + escapeHtml(formatTime(e.timestamp)) + "</td>" +
+            "<td>" + levelBadge(e.level) + "</td>" +
+            '<td class="mono">' + escapeHtml(e.component || "coordinator") + "</td>" +
+            "<td>" + route + escapeHtml(e.msg || "") + "</td>" +
+            "<td>" + statusCell + "</td>" +
+            '<td class="mono">' + latCell + "</td>" +
+            '<td class="mono"><span class="trace-link" data-trace="' + escapeHtml(tid) + '" title="' + escapeHtml(tid) + '">' + escapeHtml(shortTid) + "</span></td>" +
+            '<td class="mono" title="' + escapeHtml(e.fileId || "") + '">' + escapeHtml(fid) + "</td>" +
+            "</tr>";
+        }).join("");
+
+        tbody.querySelectorAll(".trace-link").forEach(function (el) {
+          el.addEventListener("click", function () {
+            document.getElementById("log-trace-filter").value = el.dataset.trace;
+            pollLogs();
+          });
+        });
+      }
+
+      ["log-search", "log-trace-filter"].forEach(function (id) {
+        document.getElementById(id).addEventListener("input", pollLogs);
+      });
+      ["log-level-filter", "log-failed-only"].forEach(function (id) {
+        document.getElementById(id).addEventListener("change", pollLogs);
+      });
+      document.getElementById("log-clear-btn").addEventListener("click", function () {
+        document.getElementById("log-search").value = "";
+        document.getElementById("log-trace-filter").value = "";
+        document.getElementById("log-level-filter").value = "";
+        document.getElementById("log-failed-only").checked = false;
+        pollLogs();
+      });
+
       async function poll() {
         try {
           const resp = await fetch(statusURL, { cache: "no-store" });
-          if (!resp.ok) {
-            throw new Error("HTTP " + resp.status);
-          }
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
-          render(data);
+          renderStatus(data);
         } catch (err) {
           document.getElementById("poll-dot").className = "dot error";
           document.getElementById("poll-text").textContent = "Disconnected (" + err.message + ")";
+        }
+        if (activeTab === "logs") {
+          pollLogs();
         }
       }
 

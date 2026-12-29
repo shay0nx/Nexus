@@ -48,7 +48,8 @@ func main() {
 	nodeToken := flag.String("node-token", os.Getenv("NEXUS_NODE_TOKEN"), "shared Bearer token sent to Storage Nodes on POST /replicate")
 	flag.Parse()
 
-	logger := observability.NewLogger(os.Stdout, "coordinator", slog.LevelInfo)
+	logStore := observability.NewLogStore(observability.DefaultLogStoreCapacity)
+	logger := observability.NewLoggerWithStore(os.Stdout, "coordinator", slog.LevelInfo, logStore)
 	bootCtx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
 
 	thresholds, err := parseThresholds(*hotThresholdsStr)
@@ -112,7 +113,7 @@ func main() {
 	go svc.RunMonitor(ctx)
 
 	mux := http.NewServeMux()
-	handler.New(svc, logger).Register(mux)
+	handler.New(svc, logger, handler.WithLogStore(logStore)).Register(mux)
 
 	// [SADP: Decorator Pattern - HTTP Middleware Stack] Logging -> RateLimit -> mux.
 	wrapped := middleware.Chain(
