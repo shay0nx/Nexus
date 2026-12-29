@@ -1,13 +1,287 @@
 // Command client is the NEXUS zero-knowledge CLI client.
 //
 // Architecture:
-//   - Performs all encryption, PURBS padding, chunking, and manifest signing locally.
-//   - Communicates with the Coordinator for metadata/placement and transfers encrypted chunks
-//     directly to/from Storage Nodes over HTTP.
+//   - Performs all encryption (Hybrid ML-KEM-768 + X25519 + XChaCha20-Poly1305 STREAM),
+//     optional PURBS bucket padding, chunking, and Ed25519 manifest signing locally.
+//   - Uses UploadFacade and DownloadFacade ([SADP: Facade Pattern]) to coordinate metadata
+//     with the Coordinator and transfer encrypted chunks directly to/from Storage Nodes
+//     using ResilientChunkFetcher (Timeout + Retry with Backoff + Fallback).
 package main
 
-import "fmt"
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"nexus/internal/client/facade"
+	"nexus/internal/client/resilience"
+	nxcrypto "nexus/internal/crypto"
+	"nexus/internal/observability"
+	"nexus/internal/protocol"
+)
 
 func main() {
-	fmt.Println("nexus client: not implemented (checkpoint 0)")
+	defaultCoord := os.Getenv("NEXUS_COORDINATOR")
+	if defaultCoord == "" {
+		defaultCoord = "http://localhost:8080"
+	}
+	defaultToken := os.Getenv("NEXUS_NODE_TOKEN")
+
+	globalFS := flag.NewFlagSet("client", flag.ContinueOnError)
+	globalFS.SetOutput(os.Stderr)
+	globalCoord := globalFS.String("coordinator", defaultCoord, "Coordinator base URL")
+	globalToken := globalFS.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	globalQuiet := globalFS.Bool("quiet", false, "suppress structured JSON logs on stderr")
+	globalFS.Usage = printUsage
+
+	if err := globalFS.Parse(os.Args[1:]); err != nil {
+		os.Exit(2)
+	}
+	args := globalFS.Args()
+	if len(args) == 0 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	subcmd := args[0]
+	subArgs := args[1:]
+
+	var err error
+	switch subcmd {
+	case "upload":
+		err = runUpload(subArgs, *globalCoord, *globalToken, *globalQuiet)
+	case "download":
+		err = runDownload(subArgs, *globalCoord, *globalToken, *globalQuiet)
+	case "status":
+		err = runStatus(subArgs, *globalCoord, *globalQuiet)
+	case "-h", "--help", "help":
+		printUsage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", subcmd)
+		printUsage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runUpload(args []string, defaultCoord, defaultToken string, defaultQuiet bool) error {
+	fs := flag.NewFlagSet("upload", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	filePath := fs.String("file", "", "path to file to encrypt and upload (required)")
+	pad := fs.Bool("pad", false, "enable PURBS fixed-size bucket padding (1 MiB / 5 MiB)")
+	chunkSize := fs.Int("chunk-size", facade.DefaultChunkSize, "plaintext chunk size in bytes")
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	token := fs.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*filePath) == "" {
+		return fmt.Errorf("-file is required (usage: client upload -file <path> [-pad])")
+	}
+
+	logger := newClientLogger(*quiet)
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second)
+	pusher := resilience.NewResilientChunkFetcher(resilience.Config{
+		AttemptTimeout: 5 * time.Second,
+		MaxRetries:     2,
+		InitialBackoff: 150 * time.Millisecond,
+		AuthToken:      *token,
+	}, logger)
+	factory := nxcrypto.NewCryptoProviderFactory()
+
+	upFacade := facade.NewUploadFacade(factory, coord, pusher, logger, facade.UploadConfig{
+		ChunkSize:     *chunkSize,
+		EnablePadding: *pad,
+	})
+
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	res, err := upFacade.Upload(ctx, *filePath)
+	if err != nil {
+		return err
+	}
+
+	paddingStatus := "disabled"
+	if res.Padded {
+		paddingStatus = "enabled (PURBS)"
+	}
+	fmt.Println("NEXUS Zero-Knowledge Upload Complete")
+	fmt.Printf("  File:           %s (%s)\n", res.OriginalFilename, humanBytes(uint64(res.PlaintextBytes)))
+	fmt.Printf("  Ciphertext:     %s across %d chunk(s), %d replica(s) each\n", humanBytes(uint64(res.UploadedBytes)), res.ChunkCount, res.Replicas)
+	fmt.Printf("  PURBS Padding:  %s\n", paddingStatus)
+	fmt.Printf("  Coordinator ID: %s\n", res.FileIDHash)
+	fmt.Printf("  Health State:   %s\n", res.HealthState)
+	fmt.Printf("  Trace ID:       %s\n", res.TraceID)
+	fmt.Printf("  Share Token:    %s\n", res.ShareToken)
+	fmt.Printf("  Share Link:     %s\n", res.ShareLink)
+	return nil
+}
+
+func runDownload(args []string, defaultCoord, defaultToken string, defaultQuiet bool) error {
+	fs := flag.NewFlagSet("download", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	shareID := fs.String("id", "", "zero-knowledge share token or link (required)")
+	outDir := fs.String("out", ".", "output directory for the decrypted file")
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	token := fs.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*shareID) == "" {
+		return fmt.Errorf("-id is required (usage: client download -id <shareToken> -out <dir>)")
+	}
+
+	logger := newClientLogger(*quiet)
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second)
+	fetcher := resilience.NewResilientChunkFetcher(resilience.Config{
+		AttemptTimeout: 2 * time.Second,
+		MaxRetries:     2,
+		InitialBackoff: 150 * time.Millisecond,
+		AuthToken:      *token,
+	}, logger)
+	factory := nxcrypto.NewCryptoProviderFactory()
+
+	dlFacade := facade.NewDownloadFacade(factory, coord, fetcher, logger)
+
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	res, err := dlFacade.Download(ctx, *shareID, *outDir)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("NEXUS Zero-Knowledge Download Complete")
+	fmt.Printf("  Saved To:       %s (%s)\n", res.OutputPath, humanBytes(uint64(res.PlaintextBytes)))
+	fmt.Printf("  Chunks Verified:%d\n", res.ChunkCount)
+	fmt.Printf("  Coordinator ID: %s\n", res.FileIDHash)
+	fmt.Printf("  Trace ID:       %s\n", res.TraceID)
+	return nil
+}
+
+func runStatus(args []string, defaultCoord string, defaultQuiet bool) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_ = newClientLogger(*quiet)
+
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 10*time.Second)
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	st, err := coord.Status(ctx)
+	if err != nil {
+		return err
+	}
+
+	printStatus(os.Stdout, *coordURL, st)
+	return nil
+}
+
+func printStatus(w io.Writer, coordURL string, st protocol.StatusResponse) {
+	online, offline := 0, 0
+	for _, n := range st.Nodes {
+		if n.Live {
+			online++
+		} else {
+			offline++
+		}
+	}
+
+	fmt.Fprintf(w, "NEXUS Cluster Status (%s)\n", coordURL)
+	fmt.Fprintf(w, "  Strategy: %s (replicas %d..%d) | Proxy Cache: %d hits / %d misses\n",
+		st.Strategy, st.MinReplicas, st.MaxReplicas, st.Cache.Hits, st.Cache.Misses)
+	fmt.Fprintf(w, "  Nodes:    %d total (%d ONLINE, %d OFFLINE) | Files: %d\n\n",
+		len(st.Nodes), online, offline, len(st.Files))
+
+	fmt.Fprintln(w, "STORAGE NODES")
+	nw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(nw, "NODE ID\tSTATE\tADDRESS\tCHUNKS\tFREE SPACE\tLAST HEARTBEAT")
+	for _, n := range st.Nodes {
+		stateLabel := "OFFLINE"
+		if n.Live {
+			stateLabel = "ONLINE"
+		}
+		age := time.Since(n.LastHeartbeat).Truncate(time.Second)
+		if age < 0 {
+			age = 0
+		}
+		fmt.Fprintf(nw, "%s\t%s\t%s\t%d\t%s\t%s ago\n",
+			n.NodeID, stateLabel, n.Address, n.ChunkCount, humanBytes(n.FreeBytes), age)
+	}
+	_ = nw.Flush()
+
+	fmt.Fprintln(w, "\nFILES (Zero-Knowledge H(ID))")
+	if len(st.Files) == 0 {
+		fmt.Fprintln(w, "  (no files stored)")
+		return
+	}
+	fw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(fw, "FILE ID HASH\tHEALTH\tACCESSES\tTARGET\tCHUNKS\tLIVE REPLICAS")
+	for _, f := range st.Files {
+		shortHash := f.FileIDHash
+		if len(shortHash) > 16 {
+			shortHash = shortHash[:16] + "..."
+		}
+		fmt.Fprintf(fw, "%s\t%s\t%d\t%d\t%d\tmin=%d %v\n",
+			shortHash, f.HealthState, f.AccessCount, f.TargetReplicas, f.ChunkCount, f.MinLiveReplicas, f.LiveReplicaCounts)
+	}
+	_ = fw.Flush()
+}
+
+func newClientLogger(quiet bool) *observability.Logger {
+	if quiet {
+		return observability.NewLogger(io.Discard, "client", slog.LevelInfo)
+	}
+	return observability.NewLogger(os.Stderr, "client", slog.LevelInfo)
+}
+
+func humanBytes(b uint64) string {
+	const (
+		kib = 1024
+		mib = 1024 * kib
+		gib = 1024 * mib
+	)
+	switch {
+	case b >= gib:
+		return fmt.Sprintf("%.2f GiB", float64(b)/float64(gib))
+	case b >= mib:
+		return fmt.Sprintf("%.2f MiB", float64(b)/float64(mib))
+	case b >= kib:
+		return fmt.Sprintf("%.2f KiB", float64(b)/float64(kib))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func printUsage() {
+	fmt.Fprint(os.Stderr, `NEXUS Zero-Knowledge Post-Quantum Distributed Storage Client
+
+Usage:
+  client [global flags] <command> [command flags]
+
+Commands:
+  upload    -file <path> [-pad] [-chunk-size 262144] [-coordinator URL] [-token TOK]
+  download  -id <shareToken> [-out <dir>] [-coordinator URL] [-token TOK]
+  status    [-coordinator URL]
+
+Environment Variables:
+  NEXUS_COORDINATOR   Default Coordinator URL (default: http://localhost:8080)
+  NEXUS_NODE_TOKEN    Default shared Bearer token for Storage Nodes
+`)
 }
