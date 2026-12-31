@@ -31,6 +31,7 @@ import (
 	"nexus/internal/coordinator/repository"
 	"nexus/internal/coordinator/service"
 	"nexus/internal/observability"
+	"nexus/internal/protocol"
 )
 
 func main() {
@@ -45,12 +46,22 @@ func main() {
 	heartbeatTimeout := flag.Duration("heartbeat-timeout", defs.HeartbeatTimeout, "duration after which a silent node is marked DOWN")
 	monitorInterval := flag.Duration("monitor-interval", defs.MonitorInterval, "background health monitor and reconcile interval")
 	cacheTTL := flag.Duration("cache-ttl", defs.CacheTTL, "TTL for CachingMetadataProxy file location lookups")
-	nodeToken := flag.String("node-token", os.Getenv("NEXUS_NODE_TOKEN"), "shared Bearer token sent to Storage Nodes on POST /replicate")
+	nodeToken := flag.String("node-token", "", "override NEXUS_NODE_TOKEN for role 'node' (also sent to Storage Nodes on POST /replicate)")
+	clientToken := flag.String("client-token", "", "override NEXUS_CLIENT_TOKEN for role 'client'")
+	adminToken := flag.String("admin-token", "", "override NEXUS_ADMIN_TOKEN for role 'admin'")
 	flag.Parse()
 
 	logStore := observability.NewLogStore(observability.DefaultLogStoreCapacity)
 	logger := observability.NewLoggerWithStore(os.Stdout, "coordinator", slog.LevelInfo, logStore)
 	bootCtx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+
+	// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+	roleTokens := protocol.LoadRoleTokensFromEnv().WithOverrides(*nodeToken, *clientToken, *adminToken)
+	if roleTokens.UsingFallbacks() {
+		logger.Warn(bootCtx, "using local-demo fallback RBAC tokens; set NEXUS_NODE_TOKEN, NEXUS_CLIENT_TOKEN, NEXUS_ADMIN_TOKEN in production",
+			"fallbackRoles", strings.Join(roleTokens.FallbackRoles, ","),
+		)
+	}
 
 	thresholds, err := parseThresholds(*hotThresholdsStr)
 	if err != nil {
@@ -69,7 +80,7 @@ func main() {
 		HeartbeatTimeout: *heartbeatTimeout,
 		MonitorInterval:  *monitorInterval,
 		CacheTTL:         *cacheTTL,
-		NodeToken:        *nodeToken,
+		NodeToken:        roleTokens.Node,
 		RateLimitRPS:     defs.RateLimitRPS,
 		RateLimitBurst:   defs.RateLimitBurst,
 	})
@@ -115,11 +126,12 @@ func main() {
 	mux := http.NewServeMux()
 	handler.New(svc, logger, handler.WithLogStore(logStore)).Register(mux)
 
-	// [SADP: Decorator Pattern - HTTP Middleware Stack] Logging -> RateLimit -> mux.
+	// [SADP: Decorator Pattern - HTTP Middleware Stack] Logging -> RateLimit -> Auth (RBAC) -> mux.
 	wrapped := middleware.Chain(
 		mux,
 		middleware.LoggingMiddleware(logger),
 		middleware.RateLimitMiddleware(middleware.NewTokenBucket(cfg.RateLimitRPS, cfg.RateLimitBurst)),
+		middleware.AuthMiddleware(roleTokens),
 	)
 
 	srv := &http.Server{

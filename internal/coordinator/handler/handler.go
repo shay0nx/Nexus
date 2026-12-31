@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	coordmw "nexus/internal/coordinator/middleware"
 	"nexus/internal/coordinator/model"
 	"nexus/internal/coordinator/service"
 	"nexus/internal/observability"
@@ -74,18 +75,37 @@ func New(api CoordinatorAPI, logger *observability.Logger, opts ...Option) *Hand
 	return h
 }
 
-// Register mounts all Coordinator HTTP routes onto mux.
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// Register mounts all Coordinator HTTP routes onto mux with per-route RequireRole enforcement.
+// Public demo/health endpoints (/health, /dashboard, /status) remain readable without credentials,
+// while all mutating, client, node, and admin analytics endpoints fail closed.
 func (h *Handler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /nodes/register", h.handleRegisterNode)
-	mux.HandleFunc("POST /nodes/heartbeat", h.handleHeartbeat)
-	mux.HandleFunc("GET /nodes", h.handleListNodes)
-	mux.HandleFunc("POST /files/allocate", h.handleAllocate)
-	mux.HandleFunc("POST /files/commit", h.handleCommit)
-	mux.HandleFunc("GET /files/{idHash}", h.handleLookupFile)
+	nodeOnly := coordmw.RequireRole(protocol.RoleNode)
+	clientOnly := coordmw.RequireRole(protocol.RoleClient)
+	adminOnly := coordmw.RequireRole(protocol.RoleAdmin)
+
+	// Storage Node Control Plane routes (role: node).
+	mux.Handle("POST /nodes/register", nodeOnly(http.HandlerFunc(h.handleRegisterNode)))
+	mux.Handle("POST /nodes/heartbeat", nodeOnly(http.HandlerFunc(h.handleHeartbeat)))
+
+	// End-user Client Control Plane routes (role: client).
+	mux.Handle("POST /files/allocate", clientOnly(http.HandlerFunc(h.handleAllocate)))
+	mux.Handle("POST /files/commit", clientOnly(http.HandlerFunc(h.handleCommit)))
+	mux.Handle("GET /files/{idHash}", clientOnly(http.HandlerFunc(h.handleLookupFile)))
+
+	// Admin / Operator inspection & analytics routes (role: admin).
+	mux.Handle("GET /nodes", adminOnly(http.HandlerFunc(h.handleListNodes)))
+	mux.Handle("GET /api/nodes/{id}/chunks", adminOnly(http.HandlerFunc(h.handleNodeChunks)))
+	mux.Handle("GET /api/logs", adminOnly(http.HandlerFunc(h.handleLogs)))
+
+	// Public health & read-only dashboard routes.
+	mux.HandleFunc("GET /health", h.handleHealth)
 	mux.HandleFunc("GET /status", h.handleStatus)
-	mux.HandleFunc("GET /api/nodes/{id}/chunks", h.handleNodeChunks)
-	mux.HandleFunc("GET /api/logs", h.handleLogs)
 	mux.HandleFunc("GET /dashboard", h.handleDashboard)
+}
+
+func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (h *Handler) handleRegisterNode(w http.ResponseWriter, r *http.Request) {

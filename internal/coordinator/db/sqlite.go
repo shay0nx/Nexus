@@ -96,8 +96,11 @@ CREATE TABLE IF NOT EXISTS chunk_locations (
 	PRIMARY KEY (file_id_hash, chunk_index, node_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_chunk_locations_file ON chunk_locations(file_id_hash);
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_node ON chunk_locations(node_id);
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_hash ON chunk_locations(chunk_hash);
+CREATE INDEX IF NOT EXISTS idx_files_created_at ON files(created_at);
+CREATE INDEX IF NOT EXISTS idx_nodes_status_free ON nodes(status, free_bytes DESC);
 `
 
 // Migrate applies the Coordinator SQLite schema idempotently.

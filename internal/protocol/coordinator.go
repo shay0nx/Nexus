@@ -12,6 +12,7 @@ const (
 	PathStatus        = "/status"
 	PathDashboard     = "/dashboard"
 	PathAPILogs       = "/api/logs"
+	PathHealth        = "/health"
 )
 
 // NodeChunkInfo describes a single opaque encrypted chunk stored on a Storage Node.

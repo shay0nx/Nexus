@@ -26,7 +26,7 @@ NEXUS is a zero-knowledge, post-quantum secure distributed file storage system w
 ┌──────────────────────────────────────────────────────┐       │
 │        Coordinator (Modular Monolith - Layered)      │       │
 │                                                      │       │
-│  [Middleware Decorator] Logging -> RateLimit         │       │
+│  [Middleware Decorator] Logging -> RateLimit -> Auth (RBAC)  │       │
 │  [Handler / MVC View]   REST API + GET /dashboard    │       │
 │          │ CoordinatorAPI (DIP)                      │       │
 │          ▼                                           │       │
@@ -45,7 +45,7 @@ NEXUS is a zero-knowledge, post-quantum secure distributed file storage system w
                    │                        POST /replicate│   │
         ┌──────────┴──────────┬────────────────────────────▼───▼──┐
         │   Storage Node 1    │   Storage Node 2..N (Stateless)   │
-        │  [Middleware] Log -> AuthToken -> RateLimit             │
+        │  [Middleware] Log -> AuthToken (RBAC) -> RateLimit      │
         │  [Handler]    /chunks/{hash}, /replicate, /health       │
         │  [DiskStore]  <dir>/<sha256hash> (opaque ciphertext)    │
         └─────────────────────────────────────────────────────────┘
@@ -83,9 +83,22 @@ make build
 
 ### 3. Run Manually (Step-by-Step)
 
+#### Zero-Trust RBAC & Environment Variables
+NEXUS enforces constant-time Bearer token verification (`crypto/subtle.ConstantTimeCompare`) and least-privilege role separation across both the Coordinator and Storage Nodes without hardcoding production secrets:
+
+| Environment Variable | Role | Permitted Endpoints | Local-Demo Fallback (if unset) |
+| :--- | :--- | :--- | :--- |
+| `NEXUS_NODE_TOKEN` | `node` | Coordinator `POST /nodes/register`, `POST /nodes/heartbeat`; Storage Node `POST /replicate`, `PUT/GET/DELETE /chunks/{hash}` | `nexus-demo-node-token` |
+| `NEXUS_CLIENT_TOKEN` | `client` | Coordinator `POST /files/allocate`, `POST /files/commit`, `GET /files/{idHash}`; Storage Node `PUT/GET /chunks/{hash}` | `nexus-demo-client-token` |
+| `NEXUS_ADMIN_TOKEN` | `admin` | Coordinator `GET /api/logs`, `GET /api/nodes/{id}/chunks`, `GET /nodes` | `nexus-demo-admin-token` |
+
+Public read-only/health endpoints (`GET /health`, `GET /dashboard`, `GET /status`) remain accessible without credentials for health probes and the live status view. Missing/invalid tokens return `401 Unauthorized`; valid tokens with an insufficient role return `403 Forbidden`. When any environment variable is unset, services log a startup warning noting which roles are using local-demo fallbacks.
+
 **Terminal 1 — Start Coordinator** (`-strategy=adaptive` or `-strategy=fixed`):
 ```bash
-export NEXUS_NODE_TOKEN="nexus-secret"
+export NEXUS_NODE_TOKEN="nexus-node-secret"
+export NEXUS_CLIENT_TOKEN="nexus-client-secret"
+export NEXUS_ADMIN_TOKEN="nexus-admin-secret"
 GOTOOLCHAIN=local go run ./cmd/coordinator \
   -port 8080 \
   -db ./data/coordinator.db \
@@ -94,11 +107,12 @@ GOTOOLCHAIN=local go run ./cmd/coordinator \
   -max-replicas 3 \
   -hot-thresholds "2,5"
 ```
-Open the embedded real-time dashboard at **`http://localhost:8080/dashboard`** (polls `/status` every 2s, zero plaintext filenames or keys exposed).
+Open the embedded real-time dashboard at **`http://localhost:8080/dashboard`** (polls `/status` every 2s, zero plaintext filenames or keys exposed; enter `NEXUS_ADMIN_TOKEN` in the header or pass `?token=...` for standalone Log Analytics / Node Chunk Inspector access).
 
 **Terminals 2–5 — Start Stateless Storage Nodes:**
 ```bash
-export NEXUS_NODE_TOKEN="nexus-secret"
+export NEXUS_NODE_TOKEN="nexus-node-secret"
+export NEXUS_CLIENT_TOKEN="nexus-client-secret"
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9001 -id node-9001 -dir ./data/node-9001 -coordinator http://localhost:8080
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9002 -id node-9002 -dir ./data/node-9002 -coordinator http://localhost:8080
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9003 -id node-9003 -dir ./data/node-9003 -coordinator http://localhost:8080
@@ -107,7 +121,8 @@ GOTOOLCHAIN=local go run ./cmd/storagenode -port 9004 -id node-9004 -dir ./data/
 
 **Terminal 6 — Upload, Inspect Status, and Download via Client CLI:**
 ```bash
-export NEXUS_NODE_TOKEN="nexus-secret"
+export NEXUS_CLIENT_TOKEN="nexus-client-secret"
+export NEXUS_ADMIN_TOKEN="nexus-admin-secret"
 
 # Upload a file (add -pad for PURBS 1 MiB / 5 MiB fixed-size bucket padding)
 GOTOOLCHAIN=local go run ./cmd/client upload -file ./sample.pdf -pad
@@ -141,11 +156,12 @@ Every course concept is tagged in source code with `// [SADP: ...]` comments.
 | **Creational** | **Builder** | `internal/crypto/manifest.go` | `ManifestBuilder` fluent API (`SetFileIDHash`, `SetEncryptedMeta`, `AddChunk`, `SetVersion`, `Build`) validates all fields before producing an Ed25519-signed immutable `Manifest`. |
 | **Structural** | **Facade** | `internal/client/facade/nexus_facade.go` | `UploadFacade.Upload` / `UploadInput` and `DownloadFacade.Download` / `DownloadMemory` hide key derivation, metadata scrubbing, chunking, STREAM encryption, PURBS padding, manifest signing/verification, Coordinator RPCs, and direct Storage Node transfers behind one call. |
 | **Structural** | **Decorator** (Crypto) | `internal/crypto/padding.go` | `PaddingDecorator` wraps any `StreamEncryptor` to apply/strip PURBS fixed-size bucket padding (1 MiB / 5 MiB) before AEAD encryption. |
-| **Structural** | **Decorator** (HTTP Middleware & Log Tap) | `internal/storagenode/middleware/http_mw.go`<br>`internal/coordinator/middleware/http_mw.go`<br>`internal/observability/log_store.go` | Stackable `Chain` HTTP decorators (`Logging -> AuthToken -> RateLimit`) and `storeTapHandler` decorating `slog.Handler` to feed `LogStore`. |
+| **Structural** | **Decorator** (HTTP Middleware & Log Tap) | `internal/storagenode/middleware/http_mw.go`<br>`internal/coordinator/middleware/http_mw.go`<br>`internal/observability/log_store.go` | Stackable `Chain` HTTP decorators (`Logging -> RateLimit -> Auth/RBAC`) and `storeTapHandler` decorating `slog.Handler` to feed `LogStore`. |
 | **Structural** | **Proxy** | `internal/coordinator/repository/caching_proxy.go` | `CachingMetadataProxy` wraps `MetadataRepository` with a TTL cache-aside layer for hot `GetFileLocations(fileIdHash)` lookups and invalidates on writes. |
 | **Behavioral** | **Strategy** | `internal/coordinator/replication/strategy.go` | Swappable `ReplicationStrategy` with `FixedReplicationStrategy` and `AdaptivePopularityStrategy` (selected via `-strategy=adaptive\|fixed`). |
 | **Behavioral** | **Observer** | `internal/coordinator/events/bus.go`<br>`internal/coordinator/replication/manager.go` | In-process `EventBus` (`Subscribe`/`Publish`) emits `NodeDownEvent` and `FileHotEvent` to `ReplicationManager` to drive asynchronous self-healing and scale-up. |
 | **Behavioral** | **State** | `internal/coordinator/state/file_state.go` | Explicit replica health lifecycle (`HealthyState`, `UnderReplicatedState`, `RepairingState`) enforcing `HEALTHY -> UNDER_REPLICATED -> REPAIRING -> HEALTHY` and rejecting invalid transitions. |
+| **Security** | **Zero-Trust RBAC & Decorator Middleware** | `internal/protocol/auth.go`<br>`internal/coordinator/middleware/http_mw.go`<br>`internal/storagenode/middleware/http_mw.go` | Constant-time Bearer token verification (`crypto/subtle.ConstantTimeCompare`) and least-privilege role enforcement (`node` / `client` / `admin`) via `AuthMiddleware`, `RequireRole`, and route-aware Storage Node `AuthTokenMiddleware`. |
 | **Architectural** | **Coordinator-Worker & Layered Modular Monolith** | `cmd/coordinator/main.go`<br>`cmd/storagenode/main.go`<br>`internal/coordinator/` | Control Plane / Data Plane separation; strict downward Coordinator layers (`Handler -> Service -> Repository -> SQLite`). |
 | **Presentation** | **MVC & Zero-Knowledge Separation** | `internal/coordinator/handler/dashboard.go`<br>`internal/coordinator/handler/templates/dashboard.html`<br>`internal/client/web/server.go`<br>`internal/client/vault/store.go` | Embedded Coordinator read-only `/dashboard` (Overview, Node Chunk Inspector, Log Analytics) plus local Client Web UI (`-web -addr :8090`) & `~/.nexus/vault.json` keeping plaintext filenames/keys strictly client-side. |
 | **Resilience** | **Timeout + Retry (Backoff) + Fallback** | `internal/client/resilience/http_client.go` | `ResilientChunkFetcher` applies per-attempt context deadlines, exponential-backoff retries, SHA-256 verification, and automatic fallback across live replica URLs. |

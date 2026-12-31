@@ -187,6 +187,46 @@ func RateLimitMiddleware(limiter *TokenBucket) Middleware {
 	}
 }
 
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// AuthMiddleware parses Authorization: Bearer <token>, verifies it against the configured
+// RoleTokens using constant-time comparison (crypto/subtle.ConstantTimeCompare), and attaches
+// the resolved RBAC role(s) to the request context. Public routes proceed unauthenticated while
+// protected routes fail closed via RequireRole.
+func AuthMiddleware(tokens protocol.RoleTokens) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			if bearer, ok := protocol.ParseBearerToken(r.Header.Get("Authorization")); ok {
+				if roles := tokens.ResolveRoles(bearer); len(roles) > 0 {
+					ctx = protocol.ContextWithRoles(ctx, roles)
+				}
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// RequireRole returns a route-level Middleware that enforces authentication and role authorization:
+//   - 401 Unauthorized when no valid bearer token was resolved in the request context
+//   - 403 Forbidden when the authenticated role is not in allowed
+func RequireRole(allowed ...string) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			roles := protocol.RolesFromContext(r.Context())
+			if len(roles) == 0 {
+				writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+				return
+			}
+			if !protocol.HasAnyRole(r.Context(), allowed...) {
+				writeJSONError(w, http.StatusForbidden, "forbidden: insufficient role permissions")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

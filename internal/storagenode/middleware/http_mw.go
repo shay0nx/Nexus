@@ -6,7 +6,7 @@
 package middleware
 
 import (
-	"crypto/subtle"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -110,19 +110,22 @@ func LoggingMiddleware(logger *observability.Logger) Middleware {
 	}
 }
 
-// [SADP: Decorator Pattern - HTTP Middleware Stack]
-// AuthTokenMiddleware enforces a shared Bearer token using constant-time comparison.
-// If token is empty, authentication is bypassed. Paths in exemptPaths skip auth checks.
-func AuthTokenMiddleware(token string, exemptPaths ...string) Middleware {
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// AuthTokenMiddleware enforces constant-time Bearer token verification and route-level RBAC:
+//   - Paths in exemptPaths (e.g., /health) bypass authentication.
+//   - If tokens.IsEmpty(), authentication is bypassed (for isolated unit tests).
+//   - Missing or unrecognized tokens return 401 Unauthorized.
+//   - PUT/GET/HEAD /chunks/{hash} allow role 'node' or 'client'.
+//   - POST /replicate and DELETE /chunks/{hash} strictly require role 'node' (403 Forbidden for 'client'/'admin').
+func AuthTokenMiddleware(tokens protocol.RoleTokens, exemptPaths ...string) Middleware {
 	exempt := make(map[string]struct{}, len(exemptPaths))
 	for _, p := range exemptPaths {
 		exempt[p] = struct{}{}
 	}
-	expected := []byte(token)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if len(expected) == 0 {
+			if tokens.IsEmpty() {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -131,20 +134,43 @@ func AuthTokenMiddleware(token string, exemptPaths ...string) Middleware {
 				return
 			}
 
-			authHeader := r.Header.Get("Authorization")
-			const prefix = "Bearer "
-			if !strings.HasPrefix(authHeader, prefix) {
+			bearer, ok := protocol.ParseBearerToken(r.Header.Get("Authorization"))
+			if !ok {
 				writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
 				return
 			}
-			provided := []byte(strings.TrimPrefix(authHeader, prefix))
-			if subtle.ConstantTimeCompare(provided, expected) != 1 {
+			roles := tokens.ResolveRoles(bearer)
+			if len(roles) == 0 {
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 
-			next.ServeHTTP(w, r)
+			ctx := protocol.ContextWithRoles(r.Context(), roles)
+			if !isStorageNodeRouteAllowed(r.Method, r.URL.Path, ctx) {
+				writeJSONError(w, http.StatusForbidden, "forbidden: insufficient role permissions")
+				return
+			}
+
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+func isStorageNodeRouteAllowed(method, path string, ctx context.Context) bool {
+	switch {
+	case path == "/replicate":
+		return protocol.HasAnyRole(ctx, protocol.RoleNode)
+	case strings.HasPrefix(path, "/chunks/"):
+		switch method {
+		case http.MethodPut, http.MethodGet, http.MethodHead:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode, protocol.RoleClient)
+		case http.MethodDelete:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode)
+		default:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode)
+		}
+	default:
+		return protocol.HasAnyRole(ctx, protocol.RoleNode)
 	}
 }
 

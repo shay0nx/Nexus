@@ -36,11 +36,23 @@ type StatusCoordinator interface {
 }
 
 // [SADP: SRP - Single Responsibility Principle]
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 // HTTPCoordinatorClient communicates with the Coordinator Control Plane over HTTP JSON,
-// propagating X-Trace-Id and X-File-Id headers from context.
+// propagating X-Trace-Id, X-File-Id, and Authorization: Bearer headers.
 type HTTPCoordinatorClient struct {
-	baseURL string
-	client  *http.Client
+	baseURL   string
+	authToken string
+	client    *http.Client
+}
+
+// CoordinatorClientOption configures optional HTTPCoordinatorClient settings.
+type CoordinatorClientOption func(*HTTPCoordinatorClient)
+
+// WithBearerToken configures the Authorization: Bearer token sent on Coordinator requests.
+func WithBearerToken(token string) CoordinatorClientOption {
+	return func(c *HTTPCoordinatorClient) {
+		c.authToken = strings.TrimSpace(token)
+	}
 }
 
 var (
@@ -50,14 +62,20 @@ var (
 )
 
 // NewHTTPCoordinatorClient constructs an HTTP client targeting the Coordinator at baseURL.
-func NewHTTPCoordinatorClient(baseURL string, timeout time.Duration) *HTTPCoordinatorClient {
+func NewHTTPCoordinatorClient(baseURL string, timeout time.Duration, opts ...CoordinatorClientOption) *HTTPCoordinatorClient {
 	if timeout <= 0 {
 		timeout = defaultCoordinatorTimeout
 	}
-	return &HTTPCoordinatorClient{
+	c := &HTTPCoordinatorClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		client:  &http.Client{Timeout: timeout},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
 }
 
 // Allocate requests target Storage Node placements from POST /files/allocate.
@@ -121,6 +139,9 @@ func (c *HTTPCoordinatorClient) doJSON(ctx context.Context, method, endpoint str
 	}
 	if fileID := observability.FileIDFromContext(ctx); fileID != "" {
 		req.Header.Set(observability.HeaderFileID, fileID)
+	}
+	if c.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 
 	resp, err := c.client.Do(req)

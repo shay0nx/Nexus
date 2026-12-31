@@ -38,7 +38,7 @@ func newTestNodeServer(t *testing.T, nodeID, token string) *httptest.Server {
 	wrapped := middleware.Chain(
 		mux,
 		middleware.LoggingMiddleware(logger),
-		middleware.AuthTokenMiddleware(token, "/health"),
+		middleware.AuthTokenMiddleware(protocol.NewRoleTokens(token, "", ""), "/health"),
 	)
 	srv := httptest.NewServer(wrapped)
 	t.Cleanup(srv.Close)

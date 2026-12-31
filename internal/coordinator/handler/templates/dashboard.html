@@ -315,9 +315,16 @@
         <h1>{{.Title}}</h1>
         <p class="subtitle">Post-Quantum Zero-Knowledge Distributed Storage &middot; Control Plane Monitor</p>
       </div>
-      <div class="poll-pill" id="poll-status">
-        <span class="dot" id="poll-dot"></span>
-        <span id="poll-text">Connecting&hellip;</span>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div class="poll-pill" id="admin-auth-box" style="gap:6px;">
+          <span style="font-size:0.75rem;color:var(--muted);">Admin Token:</span>
+          <input type="password" id="admin-token-input" placeholder="NEXUS_ADMIN_TOKEN" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:0.78rem;width:155px;" />
+          <button type="button" class="btn-sm" id="admin-token-save">Set</button>
+        </div>
+        <div class="poll-pill" id="poll-status">
+          <span class="dot" id="poll-dot"></span>
+          <span id="poll-text">Connecting&hellip;</span>
+        </div>
       </div>
     </header>
 
@@ -541,8 +548,43 @@
       const pollMs = parseInt(document.body.dataset.pollMs || "2000", 10);
 
       const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get("embed") === "1") {
+      const isEmbedded = urlParams.get("embed") === "1";
+      if (isEmbedded) {
         document.body.classList.add("embedded");
+      }
+
+      const ADMIN_TOKEN_KEY = "nexus_admin_token";
+      let adminToken = "";
+      if (!isEmbedded) {
+        const queryTok = (urlParams.get("token") || "").trim();
+        if (queryTok) {
+          adminToken = queryTok;
+          try { localStorage.setItem(ADMIN_TOKEN_KEY, queryTok); } catch (_) {}
+        } else {
+          try { adminToken = (localStorage.getItem(ADMIN_TOKEN_KEY) || "").trim(); } catch (_) {}
+        }
+        const tokInput = document.getElementById("admin-token-input");
+        const tokSave = document.getElementById("admin-token-save");
+        if (tokInput) tokInput.value = adminToken;
+        if (tokSave && tokInput) {
+          tokSave.addEventListener("click", function () {
+            adminToken = tokInput.value.trim();
+            try {
+              if (adminToken) localStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
+              else localStorage.removeItem(ADMIN_TOKEN_KEY);
+            } catch (_) {}
+            if (activeTab === "inspector" && selectedNodeId) loadNodeChunks(selectedNodeId);
+            if (activeTab === "logs") pollLogs();
+          });
+        }
+      }
+
+      function adminFetchOptions() {
+        const opts = { cache: "no-store" };
+        if (adminToken) {
+          opts.headers = { Authorization: "Bearer " + adminToken };
+        }
+        return opts;
       }
 
       document.getElementById("footer-endpoint").textContent = statusURL;
@@ -667,7 +709,10 @@
         if (!nodeId) return;
         const url = nodeChunksPrefix + encodeURIComponent(nodeId) + "/chunks";
         try {
-          const resp = await fetch(url, { cache: "no-store" });
+          const resp = await fetch(url, adminFetchOptions());
+          if (resp.status === 401 || resp.status === 403) {
+            throw new Error("HTTP " + resp.status + " — enter NEXUS_ADMIN_TOKEN in the header (or open via Client Web UI)");
+          }
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
           renderNodeInspector(data);
@@ -825,7 +870,10 @@
 
         const target = logsURL + (params.toString() ? "?" + params.toString() : "");
         try {
-          const resp = await fetch(target, { cache: "no-store" });
+          const resp = await fetch(target, adminFetchOptions());
+          if (resp.status === 401 || resp.status === 403) {
+            throw new Error("HTTP " + resp.status + " — enter NEXUS_ADMIN_TOKEN in the header (or open via Client Web UI)");
+          }
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
           renderLogs(data);

@@ -20,7 +20,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d -t nexus-demo-XXXXXX)"
 COORD_PORT="${COORD_PORT:-8080}"
 COORD_URL="http://localhost:${COORD_PORT}"
-TOKEN="nexus-demo-secret-token"
+export NEXUS_NODE_TOKEN="${NEXUS_NODE_TOKEN:-nexus-demo-node-secret}"
+export NEXUS_CLIENT_TOKEN="${NEXUS_CLIENT_TOKEN:-nexus-demo-client-secret}"
+export NEXUS_ADMIN_TOKEN="${NEXUS_ADMIN_TOKEN:-nexus-demo-admin-secret}"
 PORTS=(9001 9002 9003 9004)
 
 COORD_PID=""
@@ -92,7 +94,7 @@ banner "Phase 1: Booting Coordinator (-strategy=adaptive) & 4 Storage Nodes"
   -heartbeat-timeout 7s \
   -monitor-interval 1s \
   -cache-ttl 10s \
-  -node-token "$TOKEN" \
+  -node-token "$NEXUS_NODE_TOKEN" \
   >"$WORK/logs/coordinator.log" 2>&1 &
 COORD_PID=$!
 
@@ -118,7 +120,7 @@ for port in "${PORTS[@]}"; do
     -id "node-${port}" \
     -dir "$WORK/node-${port}" \
     -coordinator "$COORD_URL" \
-    -token "$TOKEN" \
+    -token "$NEXUS_NODE_TOKEN" \
     >"$WORK/logs/node-${port}.log" 2>&1 &
   NODE_PIDS["$port"]=$!
 done
@@ -139,6 +141,17 @@ if [[ "$online_ready" -ne 1 ]]; then
 fi
 echo "All 4 Storage Nodes registered and ONLINE (ports 9001-9004)."
 
+# Zero-Trust RBAC sanity check (401 / 403 / 200)
+code_unauth="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${COORD_URL}/nodes/register" -d '{"nodeId":"rogue"}')"
+code_wrong_coord="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${NEXUS_CLIENT_TOKEN}" "${COORD_URL}/nodes/register" -d '{"nodeId":"rogue"}')"
+code_wrong_node="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${NEXUS_CLIENT_TOKEN}" "http://localhost:9001/replicate" -d '{}')"
+code_admin_logs="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${NEXUS_ADMIN_TOKEN}" "${COORD_URL}/api/logs")"
+if [[ "$code_unauth" != "401" || "$code_wrong_coord" != "403" || "$code_wrong_node" != "403" || "$code_admin_logs" != "200" ]]; then
+  echo "ERROR: RBAC check failed (unauth=$code_unauth, client->register=$code_wrong_coord, client->replicate=$code_wrong_node, admin->logs=$code_admin_logs)" >&2
+  exit 1
+fi
+echo "Zero-Trust RBAC verified: unauth=401, client->register=403, client->replicate=403, admin->logs=200."
+
 # ------------------------------------------------------------------
 # Phase 2: Zero-Knowledge Multi-Chunk Upload
 # ------------------------------------------------------------------
@@ -149,7 +162,7 @@ SAMPLE_FILE="$WORK/confidential-architecture-spec.bin"
   dd if=/dev/urandom bs=1024 count=650 status=none
 } >"$SAMPLE_FILE"
 
-UPLOAD_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$TOKEN" -quiet upload -file "$SAMPLE_FILE")"
+UPLOAD_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -client-token "$NEXUS_CLIENT_TOKEN" -quiet upload -file "$SAMPLE_FILE")"
 echo "$UPLOAD_OUT"
 
 SHARE_TOKEN="$(awk '/Share Token:/ {print $3}' <<<"$UPLOAD_OUT")"
@@ -177,7 +190,7 @@ fi
 banner "Phase 3: Triggering AdaptivePopularityStrategy Scale-Up (2 -> 3 Replicas)"
 for i in 1 2 3; do
   mkdir -p "$WORK/downloads/run-${i}"
-  "$WORK/bin/client" -coordinator "$COORD_URL" -token "$TOKEN" -quiet \
+  "$WORK/bin/client" -coordinator "$COORD_URL" -client-token "$NEXUS_CLIENT_TOKEN" -quiet \
     download -id "$SHARE_TOKEN" -out "$WORK/downloads/run-${i}" >/dev/null
   if ! cmp -s "$SAMPLE_FILE" "$WORK/downloads/run-${i}/confidential-architecture-spec.bin"; then
     echo "ERROR: Downloaded file in run-${i} does not match original!" >&2
@@ -298,7 +311,7 @@ fi
 echo ""
 echo "Attempting download with tampered chunk (expecting retry, fallback, and hard rejection):"
 set +e
-TAMPER_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$TOKEN" download -id "$SHARE_TOKEN" -out "$WORK/tampered" 2>&1)"
+TAMPER_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -client-token "$NEXUS_CLIENT_TOKEN" download -id "$SHARE_TOKEN" -out "$WORK/tampered" 2>&1)"
 TAMPER_RC=$?
 set -e
 

@@ -20,27 +20,35 @@ import (
 	"nexus/internal/coordinator/db"
 	"nexus/internal/coordinator/events"
 	coordhandler "nexus/internal/coordinator/handler"
+	coordmw "nexus/internal/coordinator/middleware"
 	"nexus/internal/coordinator/replication"
 	"nexus/internal/coordinator/repository"
 	"nexus/internal/coordinator/service"
 	nxcrypto "nexus/internal/crypto"
 	"nexus/internal/observability"
+	"nexus/internal/protocol"
 	nodehandler "nexus/internal/storagenode/handler"
 	nodemw "nexus/internal/storagenode/middleware"
 	"nexus/internal/storagenode/store"
 )
 
 type testCluster struct {
-	coordSrv *httptest.Server
-	repo     repository.MetadataRepository
-	nodes    []*httptest.Server
-	nodeDirs []string
-	token    string
+	coordSrv    *httptest.Server
+	repo        repository.MetadataRepository
+	nodes       []*httptest.Server
+	nodeDirs    []string
+	token       string
+	clientToken string
+	adminToken  string
 }
 
 func startTestCluster(t *testing.T, token string) *testCluster {
 	t.Helper()
 	logger := observability.NewLogger(io.Discard, "cluster-test", slog.LevelDebug)
+	nodeToken := token + "-node"
+	clientToken := token + "-client"
+	adminToken := token + "-admin"
+	roleTokens := protocol.NewRoleTokens(nodeToken, clientToken, adminToken)
 
 	conn, err := db.Open(":memory:")
 	if err != nil {
@@ -52,7 +60,7 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 	repo := repository.NewCachingMetadataProxy(baseRepo, 10*time.Second)
 	bus := events.NewEventBus()
 	strat := replication.NewAdaptivePopularityStrategy(5, 15)
-	nc := service.NewHTTPNodeClient(token, 5*time.Second)
+	nc := service.NewHTTPNodeClient(nodeToken, 5*time.Second)
 	svc := service.New(repo, strat, bus, nc, logger, service.Config{
 		MinReplicas:      2,
 		MaxReplicas:      3,
@@ -62,13 +70,15 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 
 	coordMux := http.NewServeMux()
 	coordhandler.New(svc, logger).Register(coordMux)
-	coordSrv := httptest.NewServer(coordMux)
+	coordSrv := httptest.NewServer(coordmw.Chain(coordMux, coordmw.AuthMiddleware(roleTokens)))
 	t.Cleanup(coordSrv.Close)
 
 	tc := &testCluster{
-		coordSrv: coordSrv,
-		repo:     repo,
-		token:    token,
+		coordSrv:    coordSrv,
+		repo:        repo,
+		token:       clientToken,
+		clientToken: clientToken,
+		adminToken:  adminToken,
 	}
 
 	ctx := context.Background()
@@ -81,11 +91,11 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 		nodeID := "node-" + string(rune('1'+i))
 		h := nodehandler.New(st, logger, nodehandler.Config{
 			NodeID:       nodeID,
-			ClusterToken: token,
+			ClusterToken: nodeToken,
 		})
 		mux := http.NewServeMux()
 		h.Register(mux)
-		wrapped := nodemw.Chain(mux, nodemw.AuthTokenMiddleware(token, "/health"))
+		wrapped := nodemw.Chain(mux, nodemw.AuthTokenMiddleware(roleTokens, "/health"))
 		srv := httptest.NewServer(wrapped)
 		t.Cleanup(srv.Close)
 
@@ -104,12 +114,12 @@ func TestUploadAndDownloadFacades_EndToEnd(t *testing.T) {
 	cluster := startTestCluster(t, token)
 	logger := observability.NewLogger(io.Discard, "client-test", slog.LevelDebug)
 
-	coordClient := NewHTTPCoordinatorClient(cluster.coordSrv.URL, 5*time.Second)
+	coordClient := NewHTTPCoordinatorClient(cluster.coordSrv.URL, 5*time.Second, WithBearerToken(cluster.clientToken))
 	resClient := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 500 * time.Millisecond,
 		MaxRetries:     1,
 		InitialBackoff: 10 * time.Millisecond,
-		AuthToken:      token,
+		AuthToken:      cluster.clientToken,
 	}, logger)
 	factory := nxcrypto.NewCryptoProviderFactory()
 

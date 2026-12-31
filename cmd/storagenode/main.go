@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"nexus/internal/observability"
+	"nexus/internal/protocol"
 	"nexus/internal/storagenode/handler"
 	"nexus/internal/storagenode/middleware"
 	"nexus/internal/storagenode/registrar"
@@ -30,7 +32,8 @@ func main() {
 	dir := flag.String("dir", "./data/storagenode", "local directory for storing encrypted chunks")
 	id := flag.String("id", "", "unique storage node ID (default: node-<port>)")
 	coordinatorURL := flag.String("coordinator", "http://localhost:8080", "Coordinator base URL")
-	token := flag.String("token", os.Getenv("NEXUS_NODE_TOKEN"), "shared Bearer token for node authentication")
+	token := flag.String("token", "", "override NEXUS_NODE_TOKEN for role 'node'")
+	clientToken := flag.String("client-token", "", "override NEXUS_CLIENT_TOKEN for role 'client'")
 	advertise := flag.String("advertise", "", "externally reachable base URL advertised to Coordinator and clients (default: http://localhost:<port>)")
 	flag.Parse()
 
@@ -46,8 +49,12 @@ func main() {
 	logger := observability.NewLogger(os.Stdout, "storagenode", slog.LevelInfo).With("nodeId", nodeID)
 	bootCtx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
 
-	if *token == "" {
-		logger.Warn(bootCtx, "node authentication token is empty; bearer auth is disabled")
+	// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+	roleTokens := protocol.LoadRoleTokensFromEnv().WithOverrides(*token, *clientToken, "")
+	if roleTokens.UsingFallbacks() {
+		logger.Warn(bootCtx, "using local-demo fallback RBAC tokens; set NEXUS_NODE_TOKEN and NEXUS_CLIENT_TOKEN in production",
+			"fallbackRoles", strings.Join(roleTokens.FallbackRoles, ","),
+		)
 	}
 
 	diskStore, err := store.NewDiskChunkStore(*dir)
@@ -58,7 +65,7 @@ func main() {
 
 	h := handler.New(diskStore, logger, handler.Config{
 		NodeID:       nodeID,
-		ClusterToken: *token,
+		ClusterToken: roleTokens.Node,
 	})
 
 	mux := http.NewServeMux()
@@ -67,7 +74,7 @@ func main() {
 	wrapped := middleware.Chain(
 		mux,
 		middleware.LoggingMiddleware(logger),
-		middleware.AuthTokenMiddleware(*token, "/health"),
+		middleware.AuthTokenMiddleware(roleTokens, "/health"),
 		middleware.RateLimitMiddleware(middleware.NewTokenBucket(200, 400)),
 	)
 
@@ -87,7 +94,7 @@ func main() {
 		CoordinatorURL: *coordinatorURL,
 		NodeID:         nodeID,
 		Address:        advertiseURL,
-		Token:          *token,
+		Token:          roleTokens.Node,
 		Interval:       3 * time.Second,
 	}, diskStore, logger)
 	go reg.Run(ctx)

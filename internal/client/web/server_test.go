@@ -30,7 +30,11 @@ import (
 )
 
 func TestClientWebUIEndToEnd(t *testing.T) {
-	token := "web-test-token"
+	nodeToken := "web-node-token"
+	clientToken := "web-client-token"
+	adminToken := "web-admin-token"
+	roleTokens := protocol.NewRoleTokens(nodeToken, clientToken, adminToken)
+
 	logStore := observability.NewLogStore(100)
 	coordLogger := observability.NewLoggerWithStore(io.Discard, "coordinator", slog.LevelDebug, logStore)
 
@@ -44,7 +48,7 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 	repo := repository.NewCachingMetadataProxy(baseRepo, 10*time.Second)
 	bus := events.NewEventBus()
 	strat := replication.NewAdaptivePopularityStrategy(5, 15)
-	nc := service.NewHTTPNodeClient(token, 5*time.Second)
+	nc := service.NewHTTPNodeClient(nodeToken, 5*time.Second)
 	svc := service.New(repo, strat, bus, nc, coordLogger, service.Config{
 		MinReplicas:      2,
 		MaxReplicas:      2,
@@ -54,7 +58,7 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 
 	coordMux := http.NewServeMux()
 	coordhandler.New(svc, coordLogger, coordhandler.WithLogStore(logStore)).Register(coordMux)
-	coordSrv := httptest.NewServer(coordmw.Chain(coordMux, coordmw.LoggingMiddleware(coordLogger)))
+	coordSrv := httptest.NewServer(coordmw.Chain(coordMux, coordmw.LoggingMiddleware(coordLogger), coordmw.AuthMiddleware(roleTokens)))
 	t.Cleanup(coordSrv.Close)
 
 	// Start 2 in-process Storage Nodes.
@@ -66,8 +70,8 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		}
 		nodeID := "node-900" + string(rune('0'+i))
 		nodeMux := http.NewServeMux()
-		nodehandler.New(ds, nil, nodehandler.Config{NodeID: nodeID, ClusterToken: token}).Register(nodeMux)
-		ns := httptest.NewServer(nodemw.Chain(nodeMux, nodemw.AuthTokenMiddleware(token, "/health")))
+		nodehandler.New(ds, nil, nodehandler.Config{NodeID: nodeID, ClusterToken: nodeToken}).Register(nodeMux)
+		ns := httptest.NewServer(nodemw.Chain(nodeMux, nodemw.AuthTokenMiddleware(roleTokens, "/health")))
 		t.Cleanup(ns.Close)
 
 		if err := svc.RegisterNode(context.Background(), nodeID, ns.URL, 10<<30, 0); err != nil {
@@ -82,7 +86,8 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 
 	webSrv := NewServer(Config{
 		CoordinatorURL: coordSrv.URL,
-		NodeToken:      token,
+		ClientToken:    clientToken,
+		AdminToken:     adminToken,
 		ChunkSize:      1024,
 	}, nil, vaultStore, nil)
 	h := webSrv.Handler()

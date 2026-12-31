@@ -39,10 +39,13 @@ var webTemplatesFS embed.FS
 
 var indexTmpl = template.Must(template.ParseFS(webTemplatesFS, "templates/index.html"))
 
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 // Config holds runtime parameters for the local Client Web UI server.
 type Config struct {
 	CoordinatorURL string
-	NodeToken      string
+	ClientToken    string
+	AdminToken     string
+	NodeToken      string // Deprecated alias; used as fallback if ClientToken is empty.
 	ChunkSize      int
 }
 
@@ -77,6 +80,17 @@ func NewServer(cfg Config, factory *nxcrypto.CryptoProviderFactory, vaultStore *
 		logger:     logger,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
 	}
+}
+
+func (s *Server) clientToken() string {
+	if tok := strings.TrimSpace(s.cfg.ClientToken); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(s.cfg.NodeToken)
+}
+
+func (s *Server) adminToken() string {
+	return strings.TrimSpace(s.cfg.AdminToken)
 }
 
 // Handler returns the http.Handler mounting all Client Web UI routes.
@@ -184,12 +198,13 @@ func (s *Server) handleUploadSSE(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second)
+	clientTok := s.clientToken()
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second, facade.WithBearerToken(clientTok))
 	pusher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 5 * time.Second,
 		MaxRetries:     2,
 		InitialBackoff: 150 * time.Millisecond,
-		AuthToken:      s.cfg.NodeToken,
+		AuthToken:      clientTok,
 	}, s.logger)
 
 	upFacade := facade.NewUploadFacade(s.factory, coord, pusher, s.logger, facade.UploadConfig{
@@ -301,12 +316,13 @@ func (s *Server) handleDownloadByToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamVerifiedDownload(w http.ResponseWriter, r *http.Request, shareToken, preferredName string) {
-	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second)
+	clientTok := s.clientToken()
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second, facade.WithBearerToken(clientTok))
 	fetcher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 2 * time.Second,
 		MaxRetries:     2,
 		InitialBackoff: 150 * time.Millisecond,
-		AuthToken:      s.cfg.NodeToken,
+		AuthToken:      clientTok,
 	}, s.logger)
 	dlFacade := facade.NewDownloadFacade(s.factory, coord, fetcher, s.logger)
 
@@ -397,6 +413,9 @@ func (s *Server) proxyCoordinatorJSON(w http.ResponseWriter, r *http.Request, ta
 	}
 	if traceID := r.Header.Get(observability.HeaderTraceID); traceID != "" {
 		req.Header.Set(observability.HeaderTraceID, traceID)
+	}
+	if adminTok := s.adminToken(); adminTok != "" {
+		req.Header.Set("Authorization", "Bearer "+adminTok)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
