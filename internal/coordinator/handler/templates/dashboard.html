@@ -580,7 +580,7 @@
       }
 
       function adminFetchOptions() {
-        const opts = { cache: "no-store" };
+        const opts = { cache: "no-store", credentials: "same-origin" };
         if (adminToken) {
           opts.headers = { Authorization: "Bearer " + adminToken };
         }
@@ -948,7 +948,7 @@
 
       async function poll() {
         try {
-          const resp = await fetch(statusURL, { cache: "no-store" });
+          const resp = await fetch(statusURL, adminFetchOptions());
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
           renderStatus(data);

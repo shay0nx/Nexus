@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"nexus/internal/auth"
 	coordmw "nexus/internal/coordinator/middleware"
 	"nexus/internal/coordinator/model"
 	"nexus/internal/coordinator/service"
@@ -23,6 +25,7 @@ type stubCoordinatorAPI struct {
 	registerErr    error
 	hbErr          error
 	allocErr       error
+	lookupOwner    string
 	lookupView     service.FileView
 	lookupErr      error
 	nodeChunksView service.NodeChunksView
@@ -39,11 +42,23 @@ func (s *stubCoordinatorAPI) ListNodes(_ context.Context) ([]model.Node, error) 
 func (s *stubCoordinatorAPI) AllocateUpload(_ context.Context, _ string, _ int) (service.Placement, error) {
 	return service.Placement{}, s.allocErr
 }
-func (s *stubCoordinatorAPI) CommitFile(_ context.Context, _ string, _ []byte, _ []service.CommittedChunk) (string, error) {
+func (s *stubCoordinatorAPI) CommitFile(_ context.Context, _, _ string, _ []byte, _ []service.CommittedChunk) (string, error) {
 	return "HEALTHY", nil
 }
-func (s *stubCoordinatorAPI) LookupFile(_ context.Context, _ string) (service.FileView, error) {
+func (s *stubCoordinatorAPI) ListUserFiles(_ context.Context, _ string) ([]model.FileRecord, error) {
+	return nil, nil
+}
+func (s *stubCoordinatorAPI) LookupFile(_ context.Context, ownerID, _ string) (service.FileView, error) {
+	if s.lookupOwner != "" && ownerID != s.lookupOwner {
+		return service.FileView{}, model.ErrNotFound
+	}
 	return s.lookupView, s.lookupErr
+}
+func (s *stubCoordinatorAPI) DeleteFile(_ context.Context, ownerID, _ string) error {
+	if s.lookupOwner != "" && ownerID != s.lookupOwner {
+		return model.ErrNotFound
+	}
+	return nil
 }
 func (s *stubCoordinatorAPI) Status(_ context.Context) (service.StatusView, error) {
 	return service.StatusView{}, nil
@@ -52,19 +67,49 @@ func (s *stubCoordinatorAPI) NodeChunks(_ context.Context, _ string) (service.No
 	return s.nodeChunksView, s.nodeChunksErr
 }
 
+type staticVerifier struct {
+	secret []byte
+}
+
+func (v staticVerifier) VerifyAccessToken(tok string) (auth.Claims, error) {
+	return auth.VerifyJWT(tok, v.secret, time.Now().UTC())
+}
+
+func mintTestJWT(t *testing.T, secret []byte, userID, email, role string) string {
+	t.Helper()
+	now := time.Now().UTC()
+	tok, err := auth.SignJWT(auth.Claims{
+		Subject:   userID,
+		Email:     email,
+		Role:      role,
+		IssuedAt:  now.Unix(),
+		ExpiresAt: now.Add(time.Hour).Unix(),
+	}, secret)
+	if err != nil {
+		t.Fatalf("SignJWT: %v", err)
+	}
+	return tok
+}
+
 func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 	logger := observability.NewLogger(io.Discard, "coordinator-handler-test", slog.LevelDebug)
 	fileHash := strings.Repeat("a", 64)
 	chunkHash := strings.Repeat("b", 64)
-	tokens := protocol.NewRoleTokens("node-tok", "client-tok", "admin-tok")
+	jwtSecret := []byte("handler-test-jwt-secret-32-bytes!")
+	nodeToken := "node-tok"
+
+	userJWT := mintTestJWT(t, jwtSecret, "u-alice", "alice@test.local", auth.RoleUser)
+	adminJWT := mintTestJWT(t, jwtSecret, "u-admin", "admin@test.local", auth.RoleAdmin)
 
 	stub := &stubCoordinatorAPI{
 		registerErr: fmt.Errorf("%w: bad node", service.ErrInvalidInput),
 		hbErr:       model.ErrNotFound,
 		allocErr:    service.ErrNoHealthyNodes,
+		lookupOwner: "u-alice",
 		lookupView: service.FileView{
 			Record: model.FileRecord{
 				FileIDHash:     fileHash,
+				OwnerID:        "u-alice",
 				ManifestJSON:   []byte(`{"version":1}`),
 				HealthState:    "HEALTHY",
 				AccessCount:    3,
@@ -84,14 +129,16 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	New(stub, logger).Register(mux)
-	h := coordmw.Chain(mux, coordmw.AuthMiddleware(tokens))
+	New(stub, logger, WithAuth(
+		coordmw.RequireAuth(staticVerifier{secret: jwtSecret}),
+		coordmw.RequireNodeToken(nodeToken),
+	)).Register(mux)
 
 	t.Run("ErrInvalidInput maps to 400", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/nodes/register", bytes.NewBufferString(`{"nodeId":""}`))
-		req.Header.Set("Authorization", "Bearer node-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+nodeToken)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400, got %d", rec.Code)
 		}
@@ -100,8 +147,8 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 	t.Run("ErrNotFound maps to 404", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/nodes/heartbeat", bytes.NewBufferString(`{"nodeId":"missing"}`))
-		req.Header.Set("Authorization", "Bearer node-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+nodeToken)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404, got %d", rec.Code)
 		}
@@ -110,8 +157,8 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 	t.Run("ErrNoHealthyNodes maps to 503", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/files/allocate", bytes.NewBufferString(`{"fileIdHash":"`+fileHash+`","chunkCount":1}`))
-		req.Header.Set("Authorization", "Bearer client-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+userJWT)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503, got %d", rec.Code)
 		}
@@ -120,8 +167,8 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 	t.Run("GET /files/{idHash} formats direct chunk URLs", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/files/"+fileHash, nil)
-		req.Header.Set("Authorization", "Bearer client-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+userJWT)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
@@ -139,10 +186,11 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /dashboard serves embedded HTML view", func(t *testing.T) {
+	t.Run("GET /dashboard serves embedded HTML view to admin", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
@@ -162,7 +210,8 @@ func TestHandlerErrorMappingAndLookupURLs(t *testing.T) {
 func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
 	store := observability.NewLogStore(50)
 	logger := observability.NewLoggerWithStore(io.Discard, "coordinator", slog.LevelDebug, store)
-	tokens := protocol.NewRoleTokens("node-tok", "client-tok", "admin-tok")
+	jwtSecret := []byte("handler-test-jwt-secret-32-bytes!")
+	adminJWT := mintTestJWT(t, jwtSecret, "u-admin", "admin@test.local", auth.RoleAdmin)
 
 	ctxOK := observability.ContextWithTraceID(context.Background(), "trace-ok-1")
 	logger.Info(ctxOK, "http request", "component", "http", "method", "GET", "path", "/status", "status", 200, "latencyMs", 4.5)
@@ -186,14 +235,16 @@ func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	New(stub, logger, WithLogStore(store)).Register(mux)
-	h := coordmw.Chain(mux, coordmw.AuthMiddleware(tokens))
+	New(stub, logger, WithLogStore(store), WithAuth(
+		coordmw.RequireAuth(staticVerifier{secret: jwtSecret}),
+		coordmw.RequireNodeToken("node-tok"),
+	)).Register(mux)
 
 	t.Run("GET /api/nodes/{id}/chunks returns opaque chunk hashes", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/node-9001/chunks", nil)
-		req.Header.Set("Authorization", "Bearer admin-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
@@ -212,8 +263,8 @@ func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/missing/chunks", nil)
-		req.Header.Set("Authorization", "Bearer admin-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404, got %d", rec.Code)
 		}
@@ -222,8 +273,8 @@ func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
 	t.Run("GET /api/logs filters failed=true, level, traceId, and q", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/logs?failed=true", nil)
-		req.Header.Set("Authorization", "Bearer admin-tok")
-		h.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
@@ -237,8 +288,8 @@ func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
 
 		rec2 := httptest.NewRecorder()
 		req2 := httptest.NewRequest(http.MethodGet, "/api/logs?level=ERROR&traceId=err-3&q=node-9001", nil)
-		req2.Header.Set("Authorization", "Bearer admin-tok")
-		h.ServeHTTP(rec2, req2)
+		req2.Header.Set("Authorization", "Bearer "+adminJWT)
+		mux.ServeHTTP(rec2, req2)
 		var resp2 observability.LogQueryResult
 		if err := json.NewDecoder(rec2.Body).Decode(&resp2); err != nil {
 			t.Fatalf("decode: %v", err)
@@ -249,15 +300,21 @@ func TestHandlerNodeChunksAndLogAnalytics(t *testing.T) {
 	})
 }
 
-func TestHandlerRBAC(t *testing.T) {
+func TestHandlerRBACAndOwnerIsolation(t *testing.T) {
 	logger := observability.NewLogger(io.Discard, "coordinator-rbac-test", slog.LevelDebug)
-	tokens := protocol.NewRoleTokens("node-secret", "client-secret", "admin-secret")
+	jwtSecret := []byte("rbac-test-jwt-secret-32-bytes!!!!")
+	nodeToken := "node-secret"
+	aliceJWT := mintTestJWT(t, jwtSecret, "u-alice", "alice@test.local", auth.RoleUser)
+	bobJWT := mintTestJWT(t, jwtSecret, "u-bob", "bob@test.local", auth.RoleUser)
+	adminJWT := mintTestJWT(t, jwtSecret, "u-admin", "admin@test.local", auth.RoleAdmin)
 	fileHash := strings.Repeat("e", 64)
 
 	stub := &stubCoordinatorAPI{
+		lookupOwner: "u-alice",
 		lookupView: service.FileView{
 			Record: model.FileRecord{
 				FileIDHash:   fileHash,
+				OwnerID:      "u-alice",
 				ManifestJSON: []byte(`{"version":1}`),
 				HealthState:  "HEALTHY",
 			},
@@ -269,8 +326,10 @@ func TestHandlerRBAC(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	New(stub, logger).Register(mux)
-	h := coordmw.Chain(mux, coordmw.AuthMiddleware(tokens))
+	New(stub, logger, WithAuth(
+		coordmw.RequireAuth(staticVerifier{secret: jwtSecret}),
+		coordmw.RequireNodeToken(nodeToken),
+	)).Register(mux)
 
 	cases := []struct {
 		name       string
@@ -285,26 +344,29 @@ func TestHandlerRBAC(t *testing.T) {
 		{"register invalid token", http.MethodPost, "/nodes/register", `{"nodeId":"n1"}`, "bogus", http.StatusUnauthorized},
 		{"allocate missing token", http.MethodPost, "/files/allocate", `{"fileIdHash":"` + fileHash + `","chunkCount":1}`, "", http.StatusUnauthorized},
 		{"logs missing token", http.MethodGet, "/api/logs", "", "", http.StatusUnauthorized},
+		{"dashboard missing token", http.MethodGet, "/dashboard", "", "", http.StatusUnauthorized},
 
-		// Wrong role -> 403
-		{"client calling POST /nodes/register", http.MethodPost, "/nodes/register", `{"nodeId":"n1"}`, "client-secret", http.StatusForbidden},
-		{"client calling GET /api/logs", http.MethodGet, "/api/logs", "", "client-secret", http.StatusForbidden},
-		{"node calling POST /files/allocate", http.MethodPost, "/files/allocate", `{"fileIdHash":"` + fileHash + `","chunkCount":1}`, "node-secret", http.StatusForbidden},
-		{"node calling GET /api/nodes/{id}/chunks", http.MethodGet, "/api/nodes/node-1/chunks", "", "node-secret", http.StatusForbidden},
-		{"admin calling GET /files/{idHash}", http.MethodGet, "/files/" + fileHash, "", "admin-secret", http.StatusForbidden},
+		// Role boundary -> 403
+		{"user calling GET /api/logs", http.MethodGet, "/api/logs", "", aliceJWT, http.StatusForbidden},
+		{"user calling GET /dashboard", http.MethodGet, "/dashboard", "", aliceJWT, http.StatusForbidden},
+		{"user calling GET /api/nodes", http.MethodGet, "/api/nodes", "", aliceJWT, http.StatusForbidden},
+		{"user calling GET /api/health", http.MethodGet, "/api/health", "", aliceJWT, http.StatusForbidden},
 
-		// Correct role -> 200
-		{"node calling POST /nodes/register", http.MethodPost, "/nodes/register", `{"nodeId":"n1","address":"http://localhost:9001"}`, "node-secret", http.StatusOK},
-		{"client calling POST /files/allocate", http.MethodPost, "/files/allocate", `{"fileIdHash":"` + fileHash + `","chunkCount":1}`, "client-secret", http.StatusOK},
-		{"client calling GET /files/{idHash}", http.MethodGet, "/files/" + fileHash, "", "client-secret", http.StatusOK},
-		{"admin calling GET /api/logs", http.MethodGet, "/api/logs", "", "admin-secret", http.StatusOK},
-		{"admin calling GET /api/nodes/{id}/chunks", http.MethodGet, "/api/nodes/node-1/chunks", "", "admin-secret", http.StatusOK},
-		{"admin calling GET /nodes", http.MethodGet, "/nodes", "", "admin-secret", http.StatusOK},
+		// Strict Owner Isolation -> 404 (even for admin!)
+		{"bob calling GET alice's file returns 404", http.MethodGet, "/files/" + fileHash, "", bobJWT, http.StatusNotFound},
+		{"admin calling GET alice's file returns 404", http.MethodGet, "/files/" + fileHash, "", adminJWT, http.StatusNotFound},
+		{"bob calling DELETE alice's file returns 404", http.MethodDelete, "/files/" + fileHash, "", bobJWT, http.StatusNotFound},
 
-		// Public routes -> 200 without token
+		// Permitted calls -> 200 / 204
+		{"node calling POST /nodes/register", http.MethodPost, "/nodes/register", `{"nodeId":"n1","address":"http://localhost:9001"}`, nodeToken, http.StatusOK},
+		{"alice calling GET /files", http.MethodGet, "/files", "", aliceJWT, http.StatusOK},
+		{"alice calling GET own file", http.MethodGet, "/files/" + fileHash, "", aliceJWT, http.StatusOK},
+		{"alice calling DELETE own file", http.MethodDelete, "/files/" + fileHash, "", aliceJWT, http.StatusNoContent},
+		{"admin calling GET /api/logs", http.MethodGet, "/api/logs", "", adminJWT, http.StatusOK},
+		{"admin calling GET /api/nodes", http.MethodGet, "/api/nodes", "", adminJWT, http.StatusOK},
+		{"admin calling GET /api/health", http.MethodGet, "/api/health", "", adminJWT, http.StatusOK},
+		{"admin calling GET /dashboard", http.MethodGet, "/dashboard", "", adminJWT, http.StatusOK},
 		{"public GET /health", http.MethodGet, "/health", "", "", http.StatusOK},
-		{"public GET /status", http.MethodGet, "/status", "", "", http.StatusOK},
-		{"public GET /dashboard", http.MethodGet, "/dashboard", "", "", http.StatusOK},
 	}
 
 	for _, tc := range cases {
@@ -314,7 +376,7 @@ func TestHandlerRBAC(t *testing.T) {
 			if tc.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.token)
 			}
-			h.ServeHTTP(rec, req)
+			mux.ServeHTTP(rec, req)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("%s %s: got %d, want %d (body=%s)", tc.method, tc.path, rec.Code, tc.wantStatus, rec.Body.String())
 			}

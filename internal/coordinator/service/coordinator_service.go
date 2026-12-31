@@ -33,7 +33,7 @@ import (
 const (
 	defaultMinReplicas      = 2
 	defaultMaxReplicas      = 4
-	defaultHeartbeatTimeout = 8 * time.Second
+	defaultHeartbeatTimeout = 15 * time.Second
 	defaultMonitorInterval  = 2 * time.Second
 	maxAllocateChunks       = 100_000
 )
@@ -308,8 +308,12 @@ func (s *CoordinatorService) AllocateUpload(ctx context.Context, fileIDHash stri
 }
 
 // CommitFile validates manifest integrity/self-consistency and persists the file record
-// and its chunk replica locations.
-func (s *CoordinatorService) CommitFile(ctx context.Context, fileIDHash string, manifestJSON []byte, chunks []CommittedChunk) (string, error) {
+// scoped to ownerID along with its chunk replica locations.
+func (s *CoordinatorService) CommitFile(ctx context.Context, ownerID, fileIDHash string, manifestJSON []byte, chunks []CommittedChunk) (string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return "", fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
 	if !validHash(fileIDHash) {
 		return "", fmt.Errorf("%w: fileIdHash must be 64 lowercase hex characters", ErrInvalidInput)
 	}
@@ -391,6 +395,7 @@ func (s *CoordinatorService) CommitFile(ctx context.Context, fileIDHash string, 
 	now := s.now().UTC()
 	rec := model.FileRecord{
 		FileIDHash:     fileIDHash,
+		OwnerID:        ownerID,
 		ManifestJSON:   manifestJSON,
 		HealthState:    health,
 		TargetReplicas: target,
@@ -403,19 +408,48 @@ func (s *CoordinatorService) CommitFile(ctx context.Context, fileIDHash string, 
 
 	if s.logger != nil {
 		logCtx := observability.ContextWithFileID(ctx, fileIDHash)
-		s.logger.Info(logCtx, "file committed", "chunkCount", len(chunks), "targetReplicas", target, "healthState", health)
+		s.logger.Info(logCtx, "file committed", "ownerId", ownerID, "chunkCount", len(chunks), "targetReplicas", target, "healthState", health)
 	}
 	return health, nil
 }
 
-// LookupFile fetches file metadata and live chunk replica locations via the cached hot path,
+// ListUserFiles returns only the blinded file records belonging to ownerID.
+func (s *CoordinatorService) ListUserFiles(ctx context.Context, ownerID string) ([]model.FileRecord, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
+	return s.repo.ListFilesByOwner(ctx, ownerID)
+}
+
+// DeleteFile removes a file record only if it belongs to ownerID, returning model.ErrNotFound
+// when missing or owned by another user so file existence is never leaked.
+func (s *CoordinatorService) DeleteFile(ctx context.Context, ownerID, fileIDHash string) error {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
+	if !validHash(fileIDHash) {
+		return fmt.Errorf("%w: fileIdHash must be 64 lowercase hex characters", ErrInvalidInput)
+	}
+	return s.repo.DeleteFileForOwner(ctx, fileIDHash, ownerID)
+}
+
+// LookupFile fetches file metadata and live chunk replica locations scoped strictly to ownerID,
 // increments access_count, and publishes a FileHotEvent if the strategy raises TargetReplicas.
-func (s *CoordinatorService) LookupFile(ctx context.Context, fileIDHash string) (FileView, error) {
+//
+// Evaluates node liveness against fresh ListNodes() heartbeats rather than stale timestamps
+// inside the CachingMetadataProxy snapshot, preventing false "no live replica URLs" errors.
+func (s *CoordinatorService) LookupFile(ctx context.Context, ownerID, fileIDHash string) (FileView, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return FileView{}, fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
 	if !validHash(fileIDHash) {
 		return FileView{}, fmt.Errorf("%w: fileIdHash must be 64 lowercase hex characters", ErrInvalidInput)
 	}
 
-	locs, err := s.repo.GetFileLocations(ctx, fileIDHash)
+	locs, err := s.repo.GetFileLocationsForOwner(ctx, fileIDHash, ownerID)
 	if err != nil {
 		return FileView{}, err
 	}
@@ -426,14 +460,46 @@ func (s *CoordinatorService) LookupFile(ctx context.Context, fileIDHash string) 
 	}
 	locs.File.AccessCount = count
 
+	// Fetch fresh node heartbeat state so cached FileLocations (10s TTL) never evaluate
+	// isLive() against stale LastHeartbeat timestamps.
+	allNodes, err := s.repo.ListNodes(ctx)
+	if err != nil {
+		return FileView{}, err
+	}
+	freshNodes := make(map[string]model.Node, len(allNodes))
+	onlineClusterNodes := 0
+	for _, n := range allNodes {
+		freshNodes[n.ID] = n
+		if s.isLive(n) {
+			onlineClusterNodes++
+		}
+	}
+
 	chunkViews := make([]ChunkView, 0, len(locs.Chunks))
 	minHealthy := -1
 	for _, ch := range locs.Chunks {
 		liveNodes := make([]model.Node, 0, len(ch.Nodes))
 		for _, n := range ch.Nodes {
-			if s.isLive(n) {
-				liveNodes = append(liveNodes, n)
+			candidate := n
+			if fresh, ok := freshNodes[n.ID]; ok {
+				candidate = fresh
 			}
+			if s.isLive(candidate) {
+				liveNodes = append(liveNodes, candidate)
+			}
+		}
+		if len(liveNodes) == 0 && s.logger != nil {
+			logCtx := observability.ContextWithFileID(ctx, fileIDHash)
+			s.logger.Warn(logCtx, "chunk lookup returned zero live replicas",
+				"fileIdHash", fileIDHash,
+				"chunkIndex", ch.ChunkIndex,
+				"chunkHash", ch.ChunkHash,
+				"totalReplicas", len(ch.Nodes),
+				"onlineReplicas", 0,
+				"totalClusterNodes", len(allNodes),
+				"onlineClusterNodes", onlineClusterNodes,
+				"heartbeatTimeoutSec", s.cfg.HeartbeatTimeout.Seconds(),
+			)
 		}
 		if minHealthy == -1 || len(liveNodes) < minHealthy {
 			minHealthy = len(liveNodes)

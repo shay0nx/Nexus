@@ -24,7 +24,10 @@ func TestCachingMetadataProxy(t *testing.T) {
 	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
 	proxy.now = func() time.Time { return now }
 
-	// Seed two nodes and one file.
+	// Seed one owner user, two nodes, and one file.
+	if _, err := conn.Exec(`INSERT INTO users (id, email, role, created_at) VALUES ('u1', 'u1@test.local', 'user', 0)`); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
 	for _, id := range []string{"n1", "n2"} {
 		if err := proxy.UpsertNode(ctx, model.Node{
 			ID:            id,
@@ -42,6 +45,7 @@ func TestCachingMetadataProxy(t *testing.T) {
 	chunkHash := strings.Repeat("b", 64)
 	if err := proxy.SaveFile(ctx, model.FileRecord{
 		FileIDHash:     fileHash,
+		OwnerID:        "u1",
 		ManifestJSON:   []byte(`{"version":1}`),
 		HealthState:    "HEALTHY",
 		TargetReplicas: 2,

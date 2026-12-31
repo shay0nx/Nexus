@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/client/resilience"
 	"nexus/internal/coordinator/db"
 	"nexus/internal/coordinator/events"
@@ -46,15 +47,27 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 	t.Helper()
 	logger := observability.NewLogger(io.Discard, "cluster-test", slog.LevelDebug)
 	nodeToken := token + "-node"
-	clientToken := token + "-client"
-	adminToken := token + "-admin"
-	roleTokens := protocol.NewRoleTokens(nodeToken, clientToken, adminToken)
+	jwtSecret := []byte("facade-test-jwt-secret-32-bytes!!")
+	roleTokens := protocol.NewRoleTokens(nodeToken, "", "")
 
 	conn, err := db.Open(":memory:")
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+
+	authSvc := auth.NewService(auth.NewSQLiteRepository(conn), auth.ServiceConfig{JWTSecret: jwtSecret})
+	_, userPair, err := authSvc.Register(context.Background(), "facade-user@test.local", "StrongPass123!")
+	if err != nil {
+		t.Fatalf("authSvc.Register: %v", err)
+	}
+	if _, err := authSvc.BootstrapAdmin(context.Background(), "facade-admin@test.local", "AdminPass123!"); err != nil {
+		t.Fatalf("authSvc.BootstrapAdmin: %v", err)
+	}
+	_, adminPair, err := authSvc.Login(context.Background(), "facade-admin@test.local", "AdminPass123!")
+	if err != nil {
+		t.Fatalf("authSvc.Login admin: %v", err)
+	}
 
 	baseRepo := repository.NewSQLiteMetadataRepository(conn)
 	repo := repository.NewCachingMetadataProxy(baseRepo, 10*time.Second)
@@ -69,16 +82,19 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 	})
 
 	coordMux := http.NewServeMux()
-	coordhandler.New(svc, logger).Register(coordMux)
-	coordSrv := httptest.NewServer(coordmw.Chain(coordMux, coordmw.AuthMiddleware(roleTokens)))
+	reqAuth := coordmw.RequireAuth(authSvc)
+	reqNode := coordmw.RequireNodeToken(nodeToken)
+	auth.NewHandler(authSvc, nil, logger).Register(coordMux, reqAuth)
+	coordhandler.New(svc, logger, coordhandler.WithAuth(reqAuth, reqNode)).Register(coordMux)
+	coordSrv := httptest.NewServer(coordMux)
 	t.Cleanup(coordSrv.Close)
 
 	tc := &testCluster{
 		coordSrv:    coordSrv,
 		repo:        repo,
-		token:       clientToken,
-		clientToken: clientToken,
-		adminToken:  adminToken,
+		token:       userPair.AccessToken,
+		clientToken: userPair.AccessToken,
+		adminToken:  adminPair.AccessToken,
 	}
 
 	ctx := context.Background()
@@ -95,7 +111,7 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 		})
 		mux := http.NewServeMux()
 		h.Register(mux)
-		wrapped := nodemw.Chain(mux, nodemw.AuthTokenMiddleware(roleTokens, "/health"))
+		wrapped := nodemw.Chain(mux, nodemw.AuthMiddleware(roleTokens, jwtSecret, "/health"))
 		srv := httptest.NewServer(wrapped)
 		t.Cleanup(srv.Close)
 

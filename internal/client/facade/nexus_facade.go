@@ -649,6 +649,17 @@ func (f *DownloadFacade) DownloadMemory(ctx context.Context, shareID string) (*D
 	for i, mChunk := range signedChunks {
 		urls := urlsByIndex[int(mChunk.Index)]
 		if len(urls) == 0 {
+			if f.logger != nil {
+				f.logger.Warn(ctx, "no live replica URLs returned for chunk",
+					"fileIdHash", fileIDHash,
+					"chunkIndex", mChunk.Index,
+					"chunkHash", mChunk.Hash,
+					"manifestChunks", len(signedChunks),
+					"lookupChunks", len(lookup.Chunks),
+					"healthState", lookup.HealthState,
+					"targetReplicas", lookup.TargetReplicas,
+				)
+			}
 			return nil, fmt.Errorf("facade: no live replica URLs available for chunk %d", mChunk.Index)
 		}
 		ct, usedURL, err := f.fetcher.FetchChunk(ctx, urls, mChunk.Hash)

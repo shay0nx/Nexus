@@ -20,9 +20,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d -t nexus-demo-XXXXXX)"
 COORD_PORT="${COORD_PORT:-8080}"
 COORD_URL="http://localhost:${COORD_PORT}"
-export NEXUS_NODE_TOKEN="${NEXUS_NODE_TOKEN:-nexus-demo-node-secret}"
-export NEXUS_CLIENT_TOKEN="${NEXUS_CLIENT_TOKEN:-nexus-demo-client-secret}"
-export NEXUS_ADMIN_TOKEN="${NEXUS_ADMIN_TOKEN:-nexus-demo-admin-secret}"
+export NEXUS_NODE_TOKEN="${NEXUS_NODE_TOKEN:-$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')}"
+export NEXUS_JWT_SECRET="${NEXUS_JWT_SECRET:-$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')}"
+export NEXUS_BOOTSTRAP_ADMIN_EMAIL="${NEXUS_BOOTSTRAP_ADMIN_EMAIL:-admin@nexus.local}"
+export NEXUS_BOOTSTRAP_ADMIN_PASSWORD="${NEXUS_BOOTSTRAP_ADMIN_PASSWORD:-NexusAdmin!2026}"
 PORTS=(9001 9002 9003 9004)
 
 COORD_PID=""
@@ -100,7 +101,7 @@ COORD_PID=$!
 
 ready=0
 for _ in $(seq 1 30); do
-  if curl -fsS "${COORD_URL}/status" >/dev/null 2>&1; then
+  if curl -fsS "${COORD_URL}/health" >/dev/null 2>&1; then
     ready=1
     break
   fi
@@ -112,7 +113,17 @@ if [[ "$ready" -ne 1 ]]; then
   exit 1
 fi
 echo "Coordinator listening at ${COORD_URL} (PID ${COORD_PID})"
-echo "Live Web Status Dashboard: ${COORD_URL}/dashboard"
+echo "Live Web Status Dashboard: ${COORD_URL}/dashboard (admin JWT required)"
+
+# Authenticate bootstrapped admin + register two isolated user accounts (alice & bob)
+ADMIN_JWT="$("$WORK/bin/client" -coordinator "$COORD_URL" login -email "$NEXUS_BOOTSTRAP_ADMIN_EMAIL" -password "$NEXUS_BOOTSTRAP_ADMIN_PASSWORD" | awk '/Access Token:/ {print $3}')"
+ALICE_JWT="$("$WORK/bin/client" -coordinator "$COORD_URL" register -email "alice@nexus.local" -password "AlicePassword!2026" | awk '/Access Token:/ {print $3}')"
+BOB_JWT="$("$WORK/bin/client" -coordinator "$COORD_URL" register -email "bob@nexus.local" -password "BobPassword!2026" | awk '/Access Token:/ {print $3}')"
+if [[ -z "$ADMIN_JWT" || -z "$ALICE_JWT" || -z "$BOB_JWT" ]]; then
+  echo "ERROR: Failed to obtain JWTs for admin/alice/bob." >&2
+  exit 1
+fi
+echo "Authenticated admin + registered isolated accounts (alice@nexus.local, bob@nexus.local)."
 
 for port in "${PORTS[@]}"; do
   "$WORK/bin/storagenode" \
@@ -127,7 +138,7 @@ done
 
 online_ready=0
 for _ in $(seq 1 30); do
-  status_out="$("$WORK/bin/client" -coordinator "$COORD_URL" -quiet status 2>/dev/null || true)"
+  status_out="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ADMIN_JWT" -quiet status 2>/dev/null || true)"
   if grep -q "4 total (4 ONLINE, 0 OFFLINE)" <<<"$status_out"; then
     online_ready=1
     break
@@ -136,24 +147,24 @@ for _ in $(seq 1 30); do
 done
 if [[ "$online_ready" -ne 1 ]]; then
   echo "ERROR: Not all 4 Storage Nodes came ONLINE." >&2
-  "$WORK/bin/client" -coordinator "$COORD_URL" -quiet status || true
+  "$WORK/bin/client" -coordinator "$COORD_URL" -token "$ADMIN_JWT" -quiet status || true
   exit 1
 fi
 echo "All 4 Storage Nodes registered and ONLINE (ports 9001-9004)."
 
 # Zero-Trust RBAC sanity check (401 / 403 / 200)
 code_unauth="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${COORD_URL}/nodes/register" -d '{"nodeId":"rogue"}')"
-code_wrong_coord="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${NEXUS_CLIENT_TOKEN}" "${COORD_URL}/nodes/register" -d '{"nodeId":"rogue"}')"
-code_wrong_node="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${NEXUS_CLIENT_TOKEN}" "http://localhost:9001/replicate" -d '{}')"
-code_admin_logs="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${NEXUS_ADMIN_TOKEN}" "${COORD_URL}/api/logs")"
-if [[ "$code_unauth" != "401" || "$code_wrong_coord" != "403" || "$code_wrong_node" != "403" || "$code_admin_logs" != "200" ]]; then
-  echo "ERROR: RBAC check failed (unauth=$code_unauth, client->register=$code_wrong_coord, client->replicate=$code_wrong_node, admin->logs=$code_admin_logs)" >&2
+code_user_logs="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${ALICE_JWT}" "${COORD_URL}/api/logs")"
+code_user_replicate="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${ALICE_JWT}" "http://localhost:9001/replicate" -d '{}')"
+code_admin_logs="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${ADMIN_JWT}" "${COORD_URL}/api/logs")"
+if [[ "$code_unauth" != "401" || "$code_user_logs" != "403" || "$code_user_replicate" != "403" || "$code_admin_logs" != "200" ]]; then
+  echo "ERROR: RBAC check failed (unauth=$code_unauth, user->logs=$code_user_logs, user->replicate=$code_user_replicate, admin->logs=$code_admin_logs)" >&2
   exit 1
 fi
-echo "Zero-Trust RBAC verified: unauth=401, client->register=403, client->replicate=403, admin->logs=200."
+echo "Zero-Trust RBAC verified: unauth=401, user->logs=403, user->replicate=403, admin->logs=200."
 
 # ------------------------------------------------------------------
-# Phase 2: Zero-Knowledge Multi-Chunk Upload
+# Phase 2: Zero-Knowledge Multi-Chunk Upload (as Alice) & Owner Isolation
 # ------------------------------------------------------------------
 banner "Phase 2: Zero-Knowledge Upload (~650 KiB -> 3 encrypted chunks)"
 SAMPLE_FILE="$WORK/confidential-architecture-spec.bin"
@@ -162,17 +173,27 @@ SAMPLE_FILE="$WORK/confidential-architecture-spec.bin"
   dd if=/dev/urandom bs=1024 count=650 status=none
 } >"$SAMPLE_FILE"
 
-UPLOAD_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -client-token "$NEXUS_CLIENT_TOKEN" -quiet upload -file "$SAMPLE_FILE")"
+UPLOAD_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ALICE_JWT" -quiet upload -file "$SAMPLE_FILE")"
 echo "$UPLOAD_OUT"
 
 SHARE_TOKEN="$(awk '/Share Token:/ {print $3}' <<<"$UPLOAD_OUT")"
-if [[ -z "$SHARE_TOKEN" ]]; then
-  echo "ERROR: Failed to parse Share Token from upload output." >&2
+FILE_ID_HASH="$(awk '/Coordinator ID:/ {print $3}' <<<"$UPLOAD_OUT")"
+if [[ -z "$SHARE_TOKEN" || -z "$FILE_ID_HASH" ]]; then
+  echo "ERROR: Failed to parse Share Token or Coordinator ID from upload output." >&2
   exit 1
 fi
 
+# Strict Owner Isolation check: both Bob and Admin must receive 404 Not Found on Alice's file!
+code_bob_get="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${BOB_JWT}" "${COORD_URL}/files/${FILE_ID_HASH}")"
+code_admin_get="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${ADMIN_JWT}" "${COORD_URL}/files/${FILE_ID_HASH}")"
+if [[ "$code_bob_get" != "404" || "$code_admin_get" != "404" ]]; then
+  echo "ERROR: Owner isolation failed (bob->aliceFile=$code_bob_get, admin->aliceFile=$code_admin_get, want 404/404)" >&2
+  exit 1
+fi
+echo "Strict Owner Isolation verified: bob->aliceFile=404, admin->aliceFile=404."
+
 echo ""
-STATUS_POST_UPLOAD="$("$WORK/bin/client" -coordinator "$COORD_URL" -quiet status)"
+STATUS_POST_UPLOAD="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ADMIN_JWT" -quiet status)"
 echo "$STATUS_POST_UPLOAD"
 
 if grep -q "confidential-architecture-spec.bin" <<<"$STATUS_POST_UPLOAD"; then
@@ -190,7 +211,7 @@ fi
 banner "Phase 3: Triggering AdaptivePopularityStrategy Scale-Up (2 -> 3 Replicas)"
 for i in 1 2 3; do
   mkdir -p "$WORK/downloads/run-${i}"
-  "$WORK/bin/client" -coordinator "$COORD_URL" -client-token "$NEXUS_CLIENT_TOKEN" -quiet \
+  "$WORK/bin/client" -coordinator "$COORD_URL" -token "$ALICE_JWT" -quiet \
     download -id "$SHARE_TOKEN" -out "$WORK/downloads/run-${i}" >/dev/null
   if ! cmp -s "$SAMPLE_FILE" "$WORK/downloads/run-${i}/confidential-architecture-spec.bin"; then
     echo "ERROR: Downloaded file in run-${i} does not match original!" >&2
@@ -201,7 +222,7 @@ done
 
 scaled=0
 for _ in $(seq 1 25); do
-  STATUS_SCALED="$("$WORK/bin/client" -coordinator "$COORD_URL" -quiet status)"
+  STATUS_SCALED="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ADMIN_JWT" -quiet status)"
   if grep -q "HEALTHY" <<<"$STATUS_SCALED" && grep -q "min=3 \[3 3 3\]" <<<"$STATUS_SCALED"; then
     scaled=1
     break
@@ -243,7 +264,7 @@ sleep 10
 
 healed=0
 for _ in $(seq 1 15); do
-  STATUS_HEALED="$("$WORK/bin/client" -coordinator "$COORD_URL" -quiet status)"
+  STATUS_HEALED="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ADMIN_JWT" -quiet status)"
   if grep -q "node-${VICTIM_PORT}[[:space:]]*OFFLINE" <<<"$STATUS_HEALED" \
     && grep -q "HEALTHY" <<<"$STATUS_HEALED" \
     && grep -q "min=3 \[3 3 3\]" <<<"$STATUS_HEALED"; then
@@ -311,7 +332,7 @@ fi
 echo ""
 echo "Attempting download with tampered chunk (expecting retry, fallback, and hard rejection):"
 set +e
-TAMPER_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -client-token "$NEXUS_CLIENT_TOKEN" download -id "$SHARE_TOKEN" -out "$WORK/tampered" 2>&1)"
+TAMPER_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ALICE_JWT" download -id "$SHARE_TOKEN" -out "$WORK/tampered" 2>&1)"
 TAMPER_RC=$?
 set -e
 

@@ -83,22 +83,23 @@ make build
 
 ### 3. Run Manually (Step-by-Step)
 
-#### Zero-Trust RBAC & Environment Variables
-NEXUS enforces constant-time Bearer token verification (`crypto/subtle.ConstantTimeCompare`) and least-privilege role separation across both the Coordinator and Storage Nodes without hardcoding production secrets:
+#### Multi-User Auth, Zero-Trust RBAC & Environment Variables
+NEXUS enforces Argon2id password hashing, signed HS256 JWTs (`HttpOnly; SameSite=Lax` cookies or `Authorization: Bearer`), rotating refresh tokens, strict SQL per-owner file isolation (`404 Not Found` even for `admin` on another user's file), and constant-time internal node auth:
 
-| Environment Variable | Role | Permitted Endpoints | Local-Demo Fallback (if unset) |
-| :--- | :--- | :--- | :--- |
-| `NEXUS_NODE_TOKEN` | `node` | Coordinator `POST /nodes/register`, `POST /nodes/heartbeat`; Storage Node `POST /replicate`, `PUT/GET/DELETE /chunks/{hash}` | `nexus-demo-node-token` |
-| `NEXUS_CLIENT_TOKEN` | `client` | Coordinator `POST /files/allocate`, `POST /files/commit`, `GET /files/{idHash}`; Storage Node `PUT/GET /chunks/{hash}` | `nexus-demo-client-token` |
-| `NEXUS_ADMIN_TOKEN` | `admin` | Coordinator `GET /api/logs`, `GET /api/nodes/{id}/chunks`, `GET /nodes` | `nexus-demo-admin-token` |
-
-Public read-only/health endpoints (`GET /health`, `GET /dashboard`, `GET /status`) remain accessible without credentials for health probes and the live status view. Missing/invalid tokens return `401 Unauthorized`; valid tokens with an insufficient role return `403 Forbidden`. When any environment variable is unset, services log a startup warning noting which roles are using local-demo fallbacks.
+| Environment Variable | Required | Purpose |
+| :--- | :--- | :--- |
+| `NEXUS_JWT_SECRET` | Yes (prod) | Shared HS256 signing key for user/admin JWTs (Coordinator & Storage Nodes). If unset on Coordinator, an ephemeral key is generated at startup with a warning. |
+| `NEXUS_NODE_TOKEN` | Yes (prod) | Shared internal bearer token verified in constant time for Storage Node routes (`POST /nodes/register`, `POST /nodes/heartbeat`, `POST /replicate`, `DELETE /chunks/{hash}`). |
+| `NEXUS_BOOTSTRAP_ADMIN_EMAIL` | Optional | Initial `admin` account email bootstrapped idempotently on Coordinator startup. |
+| `NEXUS_BOOTSTRAP_ADMIN_PASSWORD` | Optional | Initial `admin` account password (min 8 chars) bootstrapped idempotently on Coordinator startup. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URL` | Optional | Enables Google OAuth 2.0 (Authorization Code + PKCE) at `/auth/google/login` and `/auth/google/callback`; gracefully disabled when unset. |
 
 **Terminal 1 — Start Coordinator** (`-strategy=adaptive` or `-strategy=fixed`):
 ```bash
-export NEXUS_NODE_TOKEN="nexus-node-secret"
-export NEXUS_CLIENT_TOKEN="nexus-client-secret"
-export NEXUS_ADMIN_TOKEN="nexus-admin-secret"
+export NEXUS_NODE_TOKEN="replace-with-random-node-token"
+export NEXUS_JWT_SECRET="replace-with-32byte-random-jwt-secret"
+export NEXUS_BOOTSTRAP_ADMIN_EMAIL="admin@nexus.local"
+export NEXUS_BOOTSTRAP_ADMIN_PASSWORD="ChangeMeAdmin!2026"
 GOTOOLCHAIN=local go run ./cmd/coordinator \
   -port 8080 \
   -db ./data/coordinator.db \
@@ -107,35 +108,31 @@ GOTOOLCHAIN=local go run ./cmd/coordinator \
   -max-replicas 3 \
   -hot-thresholds "2,5"
 ```
-Open the embedded real-time dashboard at **`http://localhost:8080/dashboard`** (polls `/status` every 2s, zero plaintext filenames or keys exposed; enter `NEXUS_ADMIN_TOKEN` in the header or pass `?token=...` for standalone Log Analytics / Node Chunk Inspector access).
 
 **Terminals 2–5 — Start Stateless Storage Nodes:**
 ```bash
-export NEXUS_NODE_TOKEN="nexus-node-secret"
-export NEXUS_CLIENT_TOKEN="nexus-client-secret"
+export NEXUS_NODE_TOKEN="replace-with-random-node-token"
+export NEXUS_JWT_SECRET="replace-with-32byte-random-jwt-secret"
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9001 -id node-9001 -dir ./data/node-9001 -coordinator http://localhost:8080
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9002 -id node-9002 -dir ./data/node-9002 -coordinator http://localhost:8080
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9003 -id node-9003 -dir ./data/node-9003 -coordinator http://localhost:8080
 GOTOOLCHAIN=local go run ./cmd/storagenode -port 9004 -id node-9004 -dir ./data/node-9004 -coordinator http://localhost:8080
 ```
 
-**Terminal 6 — Upload, Inspect Status, and Download via Client CLI:**
+**Terminal 6 — Register/Login, Upload, and Download via Client CLI or Web UI:**
 ```bash
-export NEXUS_CLIENT_TOKEN="nexus-client-secret"
-export NEXUS_ADMIN_TOKEN="nexus-admin-secret"
+# Register a new user account (always role='user') and copy the printed JWT
+GOTOOLCHAIN=local go run ./cmd/client register -email alice@nexus.local -password "AlicePassword!2026"
+export NEXUS_AUTH_TOKEN="<jwt-from-register-or-login>"
 
 # Upload a file (add -pad for PURBS 1 MiB / 5 MiB fixed-size bucket padding)
 GOTOOLCHAIN=local go run ./cmd/client upload -file ./sample.pdf -pad
 
-# View cluster nodes, health states, replica counts, and proxy cache hit/miss stats
-GOTOOLCHAIN=local go run ./cmd/client status
-
 # Download and cryptographically verify using the printed Share Token
 GOTOOLCHAIN=local go run ./cmd/client download -id "nexus1.<token>" -out ./downloads
 
-# Or launch the Zero-Build Client Web UI Portal (Upload SSE Pipeline, Local Vault, Node Review, Log Analytics)
+# Or launch the Zero-Build Client Web UI Portal (Login/Register, SSE Pipeline, Local Vault, Admin Dashboard)
 GOTOOLCHAIN=local go run ./cmd/client -web -addr :8090
-# Open http://localhost:8090 (Client Portal) and http://localhost:8080/dashboard (Standalone Coordinator Dashboard)
 ```
 
 ---

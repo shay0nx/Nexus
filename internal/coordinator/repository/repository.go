@@ -34,11 +34,15 @@ type NodeRepository interface {
 type FileRepository interface {
 	SaveFile(ctx context.Context, f model.FileRecord, locs []model.ChunkLocation) error
 	GetFile(ctx context.Context, fileIDHash string) (model.FileRecord, error)
+	GetFileForOwner(ctx context.Context, fileIDHash, ownerID string) (model.FileRecord, error)
 	ListFiles(ctx context.Context) ([]model.FileRecord, error)
+	ListFilesByOwner(ctx context.Context, ownerID string) ([]model.FileRecord, error)
 	IncrementAccessCount(ctx context.Context, fileIDHash string) (int, error)
 	UpdateFileHealth(ctx context.Context, fileIDHash string, healthState string) error
 	UpdateTargetReplicas(ctx context.Context, fileIDHash string, target int) error
 	GetFileLocations(ctx context.Context, fileIDHash string) (model.FileLocations, error)
+	GetFileLocationsForOwner(ctx context.Context, fileIDHash, ownerID string) (model.FileLocations, error)
+	DeleteFileForOwner(ctx context.Context, fileIDHash, ownerID string) error
 	AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error
 	FilesOnNode(ctx context.Context, nodeID string) ([]string, error)
 	ChunksOnNode(ctx context.Context, nodeID string) ([]model.NodeChunk, error)
@@ -192,6 +196,9 @@ ORDER BY node_id`
 }
 
 func (r *SQLiteMetadataRepository) SaveFile(ctx context.Context, f model.FileRecord, locs []model.ChunkLocation) error {
+	if f.OwnerID == "" {
+		return fmt.Errorf("repository: save file %s: owner_id is required", f.FileIDHash)
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("repository: begin save file tx: %w", err)
@@ -201,15 +208,17 @@ func (r *SQLiteMetadataRepository) SaveFile(ctx context.Context, f model.FileRec
 	}()
 
 	const upsertFileSQL = `
-INSERT INTO files (file_id_hash, manifest_json, access_count, health_state, target_replicas, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO files (file_id_hash, owner_id, manifest_json, access_count, health_state, target_replicas, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(file_id_hash) DO UPDATE SET
 	manifest_json = excluded.manifest_json,
 	health_state = excluded.health_state,
 	target_replicas = excluded.target_replicas,
-	updated_at = excluded.updated_at`
-	_, err = tx.ExecContext(ctx, upsertFileSQL,
+	updated_at = excluded.updated_at
+WHERE files.owner_id = excluded.owner_id`
+	res, err := tx.ExecContext(ctx, upsertFileSQL,
 		f.FileIDHash,
+		f.OwnerID,
 		string(f.ManifestJSON),
 		f.AccessCount,
 		f.HealthState,
@@ -219,6 +228,9 @@ ON CONFLICT(file_id_hash) DO UPDATE SET
 	)
 	if err != nil {
 		return fmt.Errorf("repository: upsert file %s: %w", f.FileIDHash, err)
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
+		return fmt.Errorf("repository: file %s: %w", f.FileIDHash, model.ErrNotFound)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM chunk_locations WHERE file_id_hash = ?`, f.FileIDHash); err != nil {
@@ -242,17 +254,29 @@ VALUES (?, ?, ?, ?)`
 
 func (r *SQLiteMetadataRepository) GetFile(ctx context.Context, fileIDHash string) (model.FileRecord, error) {
 	const q = `
-SELECT file_id_hash, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
+SELECT file_id_hash, owner_id, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
 FROM files
 WHERE file_id_hash = ?`
+	return r.scanFileRow(r.db.QueryRowContext(ctx, q, fileIDHash), fileIDHash)
+}
+
+func (r *SQLiteMetadataRepository) GetFileForOwner(ctx context.Context, fileIDHash, ownerID string) (model.FileRecord, error) {
+	const q = `
+SELECT file_id_hash, owner_id, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
+FROM files
+WHERE file_id_hash = ? AND owner_id = ?`
+	return r.scanFileRow(r.db.QueryRowContext(ctx, q, fileIDHash, ownerID), fileIDHash)
+}
+
+func (r *SQLiteMetadataRepository) scanFileRow(row *sql.Row, fileIDHash string) (model.FileRecord, error) {
 	var (
 		f         model.FileRecord
 		manifest  string
 		createdAt int64
 		updatedAt int64
 	)
-	err := r.db.QueryRowContext(ctx, q, fileIDHash).Scan(
-		&f.FileIDHash, &manifest, &f.AccessCount, &f.HealthState, &f.TargetReplicas, &createdAt, &updatedAt,
+	err := row.Scan(
+		&f.FileIDHash, &f.OwnerID, &manifest, &f.AccessCount, &f.HealthState, &f.TargetReplicas, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -268,10 +292,23 @@ WHERE file_id_hash = ?`
 
 func (r *SQLiteMetadataRepository) ListFiles(ctx context.Context) ([]model.FileRecord, error) {
 	const q = `
-SELECT file_id_hash, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
+SELECT file_id_hash, owner_id, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
 FROM files
 ORDER BY created_at ASC, file_id_hash ASC`
-	rows, err := r.db.QueryContext(ctx, q)
+	return r.queryFiles(ctx, q)
+}
+
+func (r *SQLiteMetadataRepository) ListFilesByOwner(ctx context.Context, ownerID string) ([]model.FileRecord, error) {
+	const q = `
+SELECT file_id_hash, owner_id, manifest_json, access_count, health_state, target_replicas, created_at, updated_at
+FROM files
+WHERE owner_id = ?
+ORDER BY created_at DESC, file_id_hash ASC`
+	return r.queryFiles(ctx, q, ownerID)
+}
+
+func (r *SQLiteMetadataRepository) queryFiles(ctx context.Context, q string, args ...any) ([]model.FileRecord, error) {
+	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("repository: list files: %w", err)
 	}
@@ -285,7 +322,7 @@ ORDER BY created_at ASC, file_id_hash ASC`
 			createdAt int64
 			updatedAt int64
 		)
-		if err := rows.Scan(&f.FileIDHash, &manifest, &f.AccessCount, &f.HealthState, &f.TargetReplicas, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&f.FileIDHash, &f.OwnerID, &manifest, &f.AccessCount, &f.HealthState, &f.TargetReplicas, &createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("repository: scan file: %w", err)
 		}
 		f.ManifestJSON = []byte(manifest)
@@ -353,16 +390,27 @@ func (r *SQLiteMetadataRepository) GetFileLocations(ctx context.Context, fileIDH
 	if err != nil {
 		return model.FileLocations{}, err
 	}
+	return r.loadFileLocations(ctx, fileRec)
+}
 
+func (r *SQLiteMetadataRepository) GetFileLocationsForOwner(ctx context.Context, fileIDHash, ownerID string) (model.FileLocations, error) {
+	fileRec, err := r.GetFileForOwner(ctx, fileIDHash, ownerID)
+	if err != nil {
+		return model.FileLocations{}, err
+	}
+	return r.loadFileLocations(ctx, fileRec)
+}
+
+func (r *SQLiteMetadataRepository) loadFileLocations(ctx context.Context, fileRec model.FileRecord) (model.FileLocations, error) {
 	const q = `
 SELECT cl.chunk_index, cl.chunk_hash, n.node_id, n.address, n.free_bytes, n.chunk_count, n.status, n.last_heartbeat, n.registered_at
 FROM chunk_locations cl
 JOIN nodes n ON n.node_id = cl.node_id
 WHERE cl.file_id_hash = ?
 ORDER BY cl.chunk_index ASC, n.free_bytes DESC`
-	rows, err := r.db.QueryContext(ctx, q, fileIDHash)
+	rows, err := r.db.QueryContext(ctx, q, fileRec.FileIDHash)
 	if err != nil {
-		return model.FileLocations{}, fmt.Errorf("repository: query file locations %s: %w", fileIDHash, err)
+		return model.FileLocations{}, fmt.Errorf("repository: query file locations %s: %w", fileRec.FileIDHash, err)
 	}
 	defer rows.Close()
 
@@ -382,7 +430,7 @@ ORDER BY cl.chunk_index ASC, n.free_bytes DESC`
 			&chunkIdx, &chunkHash,
 			&n.ID, &n.Address, &freeBytes, &n.ChunkCount, &status, &lastHB, &regAt,
 		); err != nil {
-			return model.FileLocations{}, fmt.Errorf("repository: scan file location %s: %w", fileIDHash, err)
+			return model.FileLocations{}, fmt.Errorf("repository: scan file location %s: %w", fileRec.FileIDHash, err)
 		}
 		n.FreeBytes = uint64(freeBytes)
 		n.Status = model.NodeStatus(status)
@@ -401,13 +449,29 @@ ORDER BY cl.chunk_index ASC, n.free_bytes DESC`
 		chunks[pos].Nodes = append(chunks[pos].Nodes, n)
 	}
 	if err := rows.Err(); err != nil {
-		return model.FileLocations{}, fmt.Errorf("repository: iterate file locations %s: %w", fileIDHash, err)
+		return model.FileLocations{}, fmt.Errorf("repository: iterate file locations %s: %w", fileRec.FileIDHash, err)
 	}
 
 	return model.FileLocations{
 		File:   fileRec,
 		Chunks: chunks,
 	}, nil
+}
+
+func (r *SQLiteMetadataRepository) DeleteFileForOwner(ctx context.Context, fileIDHash, ownerID string) error {
+	const q = `DELETE FROM files WHERE file_id_hash = ? AND owner_id = ?`
+	res, err := r.db.ExecContext(ctx, q, fileIDHash, ownerID)
+	if err != nil {
+		return fmt.Errorf("repository: delete file %s: %w", fileIDHash, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected delete file %s: %w", fileIDHash, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: file %s: %w", fileIDHash, model.ErrNotFound)
+	}
+	return nil
 }
 
 func (r *SQLiteMetadataRepository) AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error {

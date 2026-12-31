@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"nexus/internal/auth"
 	coordmw "nexus/internal/coordinator/middleware"
 	"nexus/internal/coordinator/model"
 	"nexus/internal/coordinator/service"
@@ -37,8 +38,10 @@ type CoordinatorAPI interface {
 	Heartbeat(ctx context.Context, id string, free uint64, chunks int) error
 	ListNodes(ctx context.Context) ([]model.Node, error)
 	AllocateUpload(ctx context.Context, fileIDHash string, chunkCount int) (service.Placement, error)
-	CommitFile(ctx context.Context, fileIDHash string, manifestJSON []byte, chunks []service.CommittedChunk) (string, error)
-	LookupFile(ctx context.Context, fileIDHash string) (service.FileView, error)
+	CommitFile(ctx context.Context, ownerID, fileIDHash string, manifestJSON []byte, chunks []service.CommittedChunk) (string, error)
+	ListUserFiles(ctx context.Context, ownerID string) ([]model.FileRecord, error)
+	LookupFile(ctx context.Context, ownerID, fileIDHash string) (service.FileView, error)
+	DeleteFile(ctx context.Context, ownerID, fileIDHash string) error
 	Status(ctx context.Context) (service.StatusView, error)
 	NodeChunks(ctx context.Context, nodeID string) (service.NodeChunksView, error)
 }
@@ -53,12 +56,22 @@ func WithLogStore(store *observability.LogStore) Option {
 	}
 }
 
+// WithAuth configures the JWT RequireAuth middleware and Storage Node RequireNodeToken middleware.
+func WithAuth(requireAuth, requireNode coordmw.Middleware) Option {
+	return func(h *Handler) {
+		h.requireAuth = requireAuth
+		h.requireNode = requireNode
+	}
+}
+
 // [SADP: SRP - Single Responsibility Principle]
 // Handler exposes the Coordinator's REST API endpoints.
 type Handler struct {
-	api      CoordinatorAPI
-	logger   *observability.Logger
-	logStore *observability.LogStore
+	api         CoordinatorAPI
+	logger      *observability.Logger
+	logStore    *observability.LogStore
+	requireAuth coordmw.Middleware
+	requireNode coordmw.Middleware
 }
 
 // New constructs a Handler with its CoordinatorAPI, Logger, and optional dependencies injected.
@@ -76,36 +89,74 @@ func New(api CoordinatorAPI, logger *observability.Logger, opts ...Option) *Hand
 }
 
 // [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
-// Register mounts all Coordinator HTTP routes onto mux with per-route RequireRole enforcement.
-// Public demo/health endpoints (/health, /dashboard, /status) remain readable without credentials,
-// while all mutating, client, node, and admin analytics endpoints fail closed.
+// Register mounts all Coordinator HTTP routes onto mux with three distinct middleware boundaries:
+//   - RequireNodeToken on internal Storage Node routes (/nodes/register, /nodes/heartbeat)
+//   - RequireAuth on authenticated user file routes (/files, /files/allocate, /files/commit, /files/{idHash})
+//   - RequireAuth -> RequireRole("admin") on system telemetry routes (/dashboard, /status, /api/logs, /api/nodes, /api/nodes/{id}/chunks, /api/health)
 func (h *Handler) Register(mux *http.ServeMux) {
-	nodeOnly := coordmw.RequireRole(protocol.RoleNode)
-	clientOnly := coordmw.RequireRole(protocol.RoleClient)
-	adminOnly := coordmw.RequireRole(protocol.RoleAdmin)
+	nodeMW := h.requireNode
+	if nodeMW == nil {
+		nodeMW = coordmw.RequireRole(protocol.RoleNode)
+	}
+	authMW := h.requireAuth
+	if authMW == nil {
+		authMW = coordmw.RequireRole(auth.RoleUser, auth.RoleAdmin)
+	}
+	adminOnly := func(next http.Handler) http.Handler {
+		return coordmw.Chain(next, authMW, coordmw.RequireRole(auth.RoleAdmin))
+	}
 
-	// Storage Node Control Plane routes (role: node).
-	mux.Handle("POST /nodes/register", nodeOnly(http.HandlerFunc(h.handleRegisterNode)))
-	mux.Handle("POST /nodes/heartbeat", nodeOnly(http.HandlerFunc(h.handleHeartbeat)))
+	// 1. Internal Storage Node Control Plane routes (constant-time NEXUS_NODE_TOKEN).
+	mux.Handle("POST /nodes/register", nodeMW(http.HandlerFunc(h.handleRegisterNode)))
+	mux.Handle("POST /nodes/heartbeat", nodeMW(http.HandlerFunc(h.handleHeartbeat)))
 
-	// End-user Client Control Plane routes (role: client).
-	mux.Handle("POST /files/allocate", clientOnly(http.HandlerFunc(h.handleAllocate)))
-	mux.Handle("POST /files/commit", clientOnly(http.HandlerFunc(h.handleCommit)))
-	mux.Handle("GET /files/{idHash}", clientOnly(http.HandlerFunc(h.handleLookupFile)))
+	// 2. Authenticated User File routes (JWT RequireAuth + strict SQL owner_id isolation).
+	mux.Handle("POST /files/allocate", authMW(http.HandlerFunc(h.handleAllocate)))
+	mux.Handle("POST /files/commit", authMW(http.HandlerFunc(h.handleCommit)))
+	mux.Handle("GET /files", authMW(http.HandlerFunc(h.handleListUserFiles)))
+	mux.Handle("GET /files/{idHash}", authMW(http.HandlerFunc(h.handleLookupFile)))
+	mux.Handle("DELETE /files/{idHash}", authMW(http.HandlerFunc(h.handleDeleteFile)))
 
-	// Admin / Operator inspection & analytics routes (role: admin).
+	// 3. Admin Telemetry & System Health routes (JWT RequireAuth -> RequireRole("admin")).
 	mux.Handle("GET /nodes", adminOnly(http.HandlerFunc(h.handleListNodes)))
+	mux.Handle("GET /api/nodes", adminOnly(http.HandlerFunc(h.handleListNodes)))
 	mux.Handle("GET /api/nodes/{id}/chunks", adminOnly(http.HandlerFunc(h.handleNodeChunks)))
 	mux.Handle("GET /api/logs", adminOnly(http.HandlerFunc(h.handleLogs)))
+	mux.Handle("GET /api/health", adminOnly(http.HandlerFunc(h.handleAPIHealth)))
+	mux.Handle("GET /status", adminOnly(http.HandlerFunc(h.handleStatus)))
+	mux.Handle("GET /dashboard", adminOnly(http.HandlerFunc(h.handleDashboard)))
 
-	// Public health & read-only dashboard routes.
+	// Public container/VM liveness probe.
 	mux.HandleFunc("GET /health", h.handleHealth)
-	mux.HandleFunc("GET /status", h.handleStatus)
-	mux.HandleFunc("GET /dashboard", h.handleDashboard)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
+	st, err := h.api.Status(r.Context())
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	online, offline := 0, 0
+	for _, n := range st.Nodes {
+		if n.Live {
+			online++
+		} else {
+			offline++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"strategy":     st.Strategy,
+		"onlineNodes":  online,
+		"offlineNodes": offline,
+		"totalNodes":   len(st.Nodes),
+		"totalFiles":   len(st.Files),
+		"generatedAt":  st.GeneratedAt,
+	})
 }
 
 func (h *Handler) handleRegisterNode(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +239,12 @@ func (h *Handler) handleAllocate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCommit(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
+
 	var req protocol.CommitRequest
 	if !h.decodeJSON(w, r, maxCommitBodyBytes, &req) {
 		return
@@ -202,7 +259,7 @@ func (h *Handler) handleCommit(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	healthState, err := h.api.CommitFile(r.Context(), req.FileIDHash, []byte(req.Manifest), committed)
+	healthState, err := h.api.CommitFile(r.Context(), ownerID, req.FileIDHash, []byte(req.Manifest), committed)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -213,11 +270,41 @@ func (h *Handler) handleCommit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) handleListUserFiles(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
+	records, err := h.api.ListUserFiles(r.Context(), ownerID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out := make([]protocol.UserFileItem, 0, len(records))
+	for _, rec := range records {
+		out = append(out, protocol.UserFileItem{
+			FileIDHash:     rec.FileIDHash,
+			HealthState:    rec.HealthState,
+			AccessCount:    rec.AccessCount,
+			TargetReplicas: rec.TargetReplicas,
+			CreatedAt:      rec.CreatedAt,
+			UpdatedAt:      rec.UpdatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": out})
+}
+
 func (h *Handler) handleLookupFile(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
 	idHash := r.PathValue("idHash")
 	ctx := observability.ContextWithFileID(r.Context(), idHash)
 
-	view, err := h.api.LookupFile(ctx, idHash)
+	view, err := h.api.LookupFile(ctx, ownerID, idHash)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -244,6 +331,22 @@ func (h *Handler) handleLookupFile(w http.ResponseWriter, r *http.Request) {
 		TargetReplicas: view.Record.TargetReplicas,
 		Chunks:         chunks,
 	})
+}
+
+func (h *Handler) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
+	idHash := r.PathValue("idHash")
+	ctx := observability.ContextWithFileID(r.Context(), idHash)
+
+	if err := h.api.DeleteFile(ctx, ownerID, idHash); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {

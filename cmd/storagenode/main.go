@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/observability"
 	"nexus/internal/protocol"
 	"nexus/internal/storagenode/handler"
@@ -33,7 +34,8 @@ func main() {
 	id := flag.String("id", "", "unique storage node ID (default: node-<port>)")
 	coordinatorURL := flag.String("coordinator", "http://localhost:8080", "Coordinator base URL")
 	token := flag.String("token", "", "override NEXUS_NODE_TOKEN for role 'node'")
-	clientToken := flag.String("client-token", "", "override NEXUS_CLIENT_TOKEN for role 'client'")
+	clientToken := flag.String("client-token", "", "override NEXUS_CLIENT_TOKEN for legacy client auth")
+	jwtSecretFlag := flag.String("jwt-secret", "", "override NEXUS_JWT_SECRET for verifying user JWTs on /chunks/{hash}")
 	advertise := flag.String("advertise", "", "externally reachable base URL advertised to Coordinator and clients (default: http://localhost:<port>)")
 	flag.Parse()
 
@@ -52,9 +54,17 @@ func main() {
 	// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 	roleTokens := protocol.LoadRoleTokensFromEnv().WithOverrides(*token, *clientToken, "")
 	if roleTokens.UsingFallbacks() {
-		logger.Warn(bootCtx, "using local-demo fallback RBAC tokens; set NEXUS_NODE_TOKEN and NEXUS_CLIENT_TOKEN in production",
+		logger.Warn(bootCtx, "using local-demo fallback RBAC tokens; set NEXUS_NODE_TOKEN in production",
 			"fallbackRoles", strings.Join(roleTokens.FallbackRoles, ","),
 		)
+	}
+	rawJWTSecret := strings.TrimSpace(*jwtSecretFlag)
+	if rawJWTSecret == "" {
+		rawJWTSecret = strings.TrimSpace(os.Getenv(auth.EnvJWTSecret))
+	}
+	var jwtSecret []byte
+	if rawJWTSecret != "" {
+		jwtSecret = []byte(rawJWTSecret)
 	}
 
 	diskStore, err := store.NewDiskChunkStore(*dir)
@@ -74,7 +84,7 @@ func main() {
 	wrapped := middleware.Chain(
 		mux,
 		middleware.LoggingMiddleware(logger),
-		middleware.AuthTokenMiddleware(roleTokens, "/health"),
+		middleware.AuthMiddleware(roleTokens, jwtSecret, "/health"),
 		middleware.RateLimitMiddleware(middleware.NewTokenBucket(200, 400)),
 	)
 

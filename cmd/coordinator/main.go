@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/coordinator/config"
 	"nexus/internal/coordinator/db"
 	"nexus/internal/coordinator/events"
@@ -46,9 +47,8 @@ func main() {
 	heartbeatTimeout := flag.Duration("heartbeat-timeout", defs.HeartbeatTimeout, "duration after which a silent node is marked DOWN")
 	monitorInterval := flag.Duration("monitor-interval", defs.MonitorInterval, "background health monitor and reconcile interval")
 	cacheTTL := flag.Duration("cache-ttl", defs.CacheTTL, "TTL for CachingMetadataProxy file location lookups")
-	nodeToken := flag.String("node-token", "", "override NEXUS_NODE_TOKEN for role 'node' (also sent to Storage Nodes on POST /replicate)")
-	clientToken := flag.String("client-token", "", "override NEXUS_CLIENT_TOKEN for role 'client'")
-	adminToken := flag.String("admin-token", "", "override NEXUS_ADMIN_TOKEN for role 'admin'")
+	nodeToken := flag.String("node-token", "", "override NEXUS_NODE_TOKEN for internal Storage Node auth")
+	jwtSecretFlag := flag.String("jwt-secret", "", "override NEXUS_JWT_SECRET for signing user JWTs")
 	flag.Parse()
 
 	logStore := observability.NewLogStore(observability.DefaultLogStoreCapacity)
@@ -56,11 +56,24 @@ func main() {
 	bootCtx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
 
 	// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
-	roleTokens := protocol.LoadRoleTokensFromEnv().WithOverrides(*nodeToken, *clientToken, *adminToken)
+	roleTokens := protocol.LoadRoleTokensFromEnv().WithOverrides(*nodeToken, "", "")
 	if roleTokens.UsingFallbacks() {
-		logger.Warn(bootCtx, "using local-demo fallback RBAC tokens; set NEXUS_NODE_TOKEN, NEXUS_CLIENT_TOKEN, NEXUS_ADMIN_TOKEN in production",
+		logger.Warn(bootCtx, "using local-demo fallback node token; set NEXUS_NODE_TOKEN in production",
 			"fallbackRoles", strings.Join(roleTokens.FallbackRoles, ","),
 		)
+	}
+
+	rawJWTSecret := strings.TrimSpace(*jwtSecretFlag)
+	if rawJWTSecret == "" {
+		rawJWTSecret = os.Getenv(auth.EnvJWTSecret)
+	}
+	jwtSecret, ephemeralJWT, err := auth.ResolveJWTSecret(rawJWTSecret)
+	if err != nil {
+		logger.Error(bootCtx, "failed to resolve JWT secret", "error", err.Error())
+		os.Exit(1)
+	}
+	if ephemeralJWT {
+		logger.Warn(bootCtx, "NEXUS_JWT_SECRET is unset; generated an ephemeral signing key (sessions will reset on restart)")
 	}
 
 	thresholds, err := parseThresholds(*hotThresholdsStr)
@@ -85,7 +98,7 @@ func main() {
 		RateLimitBurst:   defs.RateLimitBurst,
 	})
 
-	// [SADP: Singleton Pattern] Initialize the shared SQLite connection pool.
+	// [SADP: Singleton Pattern] Initialize the shared SQLite connection pool (WAL mode + busy_timeout=5000).
 	sqlDB, err := db.Instance(cfg.DBPath)
 	if err != nil {
 		logger.Error(bootCtx, "failed to initialize sqlite database", "db", cfg.DBPath, "error", err.Error())
@@ -94,6 +107,17 @@ func main() {
 	defer func() {
 		_ = sqlDB.Close()
 	}()
+
+	// Wire isolated multi-user Auth service (Argon2id + HS256 JWT + rotating refresh tokens + optional Google OAuth).
+	authRepo := auth.NewSQLiteRepository(sqlDB)
+	authSvc := auth.NewService(authRepo, auth.ServiceConfig{JWTSecret: jwtSecret})
+	googleOAuth := auth.NewGoogleOAuthProviderFromEnv(jwtSecret)
+	if created, err := authSvc.BootstrapAdmin(bootCtx, os.Getenv(auth.EnvBootstrapAdminEmail), os.Getenv(auth.EnvBootstrapAdminPassword)); err != nil {
+		logger.Error(bootCtx, "failed to bootstrap admin account", "error", err.Error())
+		os.Exit(1)
+	} else if created {
+		logger.Info(bootCtx, "bootstrapped initial admin account from environment")
+	}
 
 	// [SADP: Proxy Pattern - Cache-Aside with TTL] Wrap SQLiteMetadataRepository with TTL caching proxy.
 	baseRepo := repository.NewSQLiteMetadataRepository(sqlDB)
@@ -123,15 +147,23 @@ func main() {
 	mgr.Start(ctx)
 	go svc.RunMonitor(ctx)
 
-	mux := http.NewServeMux()
-	handler.New(svc, logger, handler.WithLogStore(logStore)).Register(mux)
+	requireAuth := middleware.RequireAuth(authSvc)
+	requireNode := middleware.RequireNodeToken(cfg.NodeToken)
 
-	// [SADP: Decorator Pattern - HTTP Middleware Stack] Logging -> RateLimit -> Auth (RBAC) -> mux.
+	mux := http.NewServeMux()
+	auth.NewHandler(authSvc, googleOAuth, logger).Register(mux, requireAuth)
+	handler.New(
+		svc,
+		logger,
+		handler.WithLogStore(logStore),
+		handler.WithAuth(requireAuth, requireNode),
+	).Register(mux)
+
+	// [SADP: Decorator Pattern - HTTP Middleware Stack] Logging -> RateLimit -> mux (per-route RBAC).
 	wrapped := middleware.Chain(
 		mux,
 		middleware.LoggingMiddleware(logger),
 		middleware.RateLimitMiddleware(middleware.NewTokenBucket(cfg.RateLimitRPS, cfg.RateLimitBurst)),
-		middleware.AuthMiddleware(roleTokens),
 	)
 
 	srv := &http.Server{

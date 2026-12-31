@@ -60,6 +60,21 @@ func Open(path string) (*sql.DB, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("db: ping sqlite: %w", err)
 	}
+
+	// Explicitly enforce WAL mode (for file-backed DBs), busy_timeout=5000, and foreign keys
+	// so concurrent Storage Node heartbeats, logins, and lookups avoid SQLITE_BUSY contention.
+	if path != ":memory:" {
+		if _, err := conn.Exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;`); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("db: configure sqlite pragmas: %w", err)
+		}
+	} else {
+		if _, err := conn.Exec(`PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;`); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("db: configure in-memory sqlite pragmas: %w", err)
+		}
+	}
+
 	if err := Migrate(conn); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -67,7 +82,25 @@ func Open(path string) (*sql.DB, error) {
 	return conn, nil
 }
 
-const schemaSQL = `
+const schemaTablesSQL = `
+CREATE TABLE IF NOT EXISTS users (
+	id TEXT PRIMARY KEY,
+	email TEXT UNIQUE NOT NULL,
+	password_hash TEXT,
+	oauth_provider TEXT,
+	oauth_sub TEXT,
+	role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+	created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+	token_hash TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL,
+	revoked_at INTEGER,
+	created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS nodes (
 	node_id TEXT PRIMARY KEY,
 	address TEXT NOT NULL,
@@ -80,6 +113,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 
 CREATE TABLE IF NOT EXISTS files (
 	file_id_hash TEXT PRIMARY KEY,
+	owner_id TEXT NOT NULL REFERENCES users(id),
 	manifest_json TEXT NOT NULL,
 	access_count INTEGER NOT NULL DEFAULT 0,
 	health_state TEXT NOT NULL DEFAULT 'HEALTHY',
@@ -95,18 +129,78 @@ CREATE TABLE IF NOT EXISTS chunk_locations (
 	node_id TEXT NOT NULL REFERENCES nodes(node_id),
 	PRIMARY KEY (file_id_hash, chunk_index, node_id)
 );
+`
 
+const schemaIndexesSQL = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oauth
+	ON users(oauth_provider, oauth_sub)
+	WHERE oauth_provider IS NOT NULL AND oauth_sub IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_id);
+CREATE INDEX IF NOT EXISTS idx_files_created_at ON files(created_at);
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_file ON chunk_locations(file_id_hash);
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_node ON chunk_locations(node_id);
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_hash ON chunk_locations(chunk_hash);
-CREATE INDEX IF NOT EXISTS idx_files_created_at ON files(created_at);
 CREATE INDEX IF NOT EXISTS idx_nodes_status_free ON nodes(status, free_bytes DESC);
 `
 
-// Migrate applies the Coordinator SQLite schema idempotently.
+// Migrate applies the Coordinator SQLite schema idempotently, including upgrading
+// pre-Checkpoint-7 databases that lack files.owner_id.
 func Migrate(conn *sql.DB) error {
-	if _, err := conn.Exec(schemaSQL); err != nil {
-		return fmt.Errorf("db: migrate schema: %w", err)
+	if _, err := conn.Exec(schemaTablesSQL); err != nil {
+		return fmt.Errorf("db: migrate tables: %w", err)
+	}
+	if err := ensureFilesOwnerColumn(conn); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(schemaIndexesSQL); err != nil {
+		return fmt.Errorf("db: migrate indexes: %w", err)
+	}
+	return nil
+}
+
+func ensureFilesOwnerColumn(conn *sql.DB) error {
+	rows, err := conn.Query(`PRAGMA table_info(files)`)
+	if err != nil {
+		return fmt.Errorf("db: inspect files table: %w", err)
+	}
+	defer rows.Close()
+
+	hasOwner := false
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			return fmt.Errorf("db: scan files table_info: %w", err)
+		}
+		if name == "owner_id" {
+			hasOwner = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("db: iterate files table_info: %w", err)
+	}
+	if hasOwner {
+		return nil
+	}
+
+	const legacyOwnerID = "legacy-owner"
+	if _, err := conn.Exec(
+		`INSERT OR IGNORE INTO users (id, email, role, created_at) VALUES (?, ?, 'user', 0)`,
+		legacyOwnerID, "legacy@nexus.local",
+	); err != nil {
+		return fmt.Errorf("db: seed legacy owner: %w", err)
+	}
+	if _, err := conn.Exec(
+		`ALTER TABLE files ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy-owner' REFERENCES users(id)`,
+	); err != nil {
+		return fmt.Errorf("db: add files.owner_id column: %w", err)
 	}
 	return nil
 }

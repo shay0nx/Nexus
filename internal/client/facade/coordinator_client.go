@@ -114,6 +114,53 @@ func (c *HTTPCoordinatorClient) Status(ctx context.Context) (protocol.StatusResp
 	return resp, nil
 }
 
+// AuthResponse represents the JSON response from POST /auth/register or POST /auth/login.
+type AuthResponse struct {
+	User struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	} `json:"user"`
+	AccessToken string    `json:"accessToken"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+}
+
+// Register creates a new user account via POST /auth/register.
+func (c *HTTPCoordinatorClient) Register(ctx context.Context, email, password string) (AuthResponse, error) {
+	var resp AuthResponse
+	body := map[string]string{"email": email, "password": password}
+	if err := c.doJSON(ctx, http.MethodPost, c.baseURL+"/auth/register", body, &resp); err != nil {
+		return AuthResponse{}, err
+	}
+	return resp, nil
+}
+
+// Login authenticates an existing user via POST /auth/login.
+func (c *HTTPCoordinatorClient) Login(ctx context.Context, email, password string) (AuthResponse, error) {
+	var resp AuthResponse
+	body := map[string]string{"email": email, "password": password}
+	if err := c.doJSON(ctx, http.MethodPost, c.baseURL+"/auth/login", body, &resp); err != nil {
+		return AuthResponse{}, err
+	}
+	return resp, nil
+}
+
+// ListFiles lists blinded file metadata belonging strictly to the authenticated user via GET /files.
+func (c *HTTPCoordinatorClient) ListFiles(ctx context.Context) ([]protocol.UserFileItem, error) {
+	var resp struct {
+		Files []protocol.UserFileItem `json:"files"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, c.baseURL+protocol.PathFiles, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Files, nil
+}
+
+// DeleteFile deletes a file belonging to the authenticated user via DELETE /files/{idHash}.
+func (c *HTTPCoordinatorClient) DeleteFile(ctx context.Context, fileIDHash string) error {
+	return c.doJSON(ctx, http.MethodDelete, c.baseURL+"/files/"+fileIDHash, nil, nil)
+}
+
 func (c *HTTPCoordinatorClient) doJSON(ctx context.Context, method, endpoint string, reqBody any, respBody any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {

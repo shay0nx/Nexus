@@ -37,7 +37,7 @@ func Defaults() AppConfig {
 		MinReplicas:      2,
 		MaxReplicas:      4,
 		HotThresholds:    []int{5, 15, 30},
-		HeartbeatTimeout: 8 * time.Second,
+		HeartbeatTimeout: 15 * time.Second,
 		MonitorInterval:  2 * time.Second,
 		CacheTTL:         10 * time.Second,
 		RateLimitRPS:     500,

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/observability"
 	"nexus/internal/protocol"
 )
@@ -187,11 +188,62 @@ func RateLimitMiddleware(limiter *TokenBucket) Middleware {
 	}
 }
 
+// [SADP: DIP]
+// TokenVerifier abstracts JWT verification so middleware does not depend on concrete auth storage.
+type TokenVerifier interface {
+	VerifyAccessToken(tokenStr string) (auth.Claims, error)
+}
+
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// RequireAuth extracts a signed JWT from the Authorization: Bearer header or HttpOnly nexus_access
+// cookie, verifies it via verifier, and injects userID (sub) and role into r.Context().
+// Returns 401 Unauthorized when missing, malformed, or expired.
+func RequireAuth(verifier TokenVerifier) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if verifier == nil {
+				writeJSONError(w, http.StatusUnauthorized, "authentication verifier not configured")
+				return
+			}
+			tok := auth.ExtractRequestToken(r)
+			if tok == "" {
+				writeJSONError(w, http.StatusUnauthorized, "missing bearer token or session cookie")
+				return
+			}
+			claims, err := verifier.VerifyAccessToken(tok)
+			if err != nil {
+				writeJSONError(w, http.StatusUnauthorized, "invalid or expired token")
+				return
+			}
+			ctx := auth.ContextWithClaims(r.Context(), claims)
+			ctx = protocol.ContextWithRole(ctx, claims.Role)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// RequireNodeToken enforces constant-time Bearer token verification against NEXUS_NODE_TOKEN
+// for internal Storage Node routes (/nodes/register, /nodes/heartbeat).
+func RequireNodeToken(expectedNodeToken string) Middleware {
+	expected := strings.TrimSpace(expectedNodeToken)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bearer, ok := protocol.ParseBearerToken(r.Header.Get("Authorization"))
+			if !ok || !protocol.ConstantTimeTokenEqual(bearer, expected) {
+				writeJSONError(w, http.StatusUnauthorized, "missing or invalid node bearer token")
+				return
+			}
+			ctx := protocol.ContextWithRole(r.Context(), protocol.RoleNode)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
 // [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 // AuthMiddleware parses Authorization: Bearer <token>, verifies it against the configured
 // RoleTokens using constant-time comparison (crypto/subtle.ConstantTimeCompare), and attaches
-// the resolved RBAC role(s) to the request context. Public routes proceed unauthenticated while
-// protected routes fail closed via RequireRole.
+// the resolved RBAC role(s) to the request context. Retained for backward compatibility.
 func AuthMiddleware(tokens protocol.RoleTokens) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -208,11 +260,23 @@ func AuthMiddleware(tokens protocol.RoleTokens) Middleware {
 
 // [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 // RequireRole returns a route-level Middleware that enforces authentication and role authorization:
-//   - 401 Unauthorized when no valid bearer token was resolved in the request context
+//   - 401 Unauthorized when no authenticated role is present in the request context
 //   - 403 Forbidden when the authenticated role is not in allowed
 func RequireRole(allowed ...string) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			role := auth.UserRoleFromContext(r.Context())
+			if role != "" {
+				for _, want := range allowed {
+					if role == want {
+						next.ServeHTTP(w, r)
+						return
+					}
+				}
+				writeJSONError(w, http.StatusForbidden, "forbidden: insufficient role permissions")
+				return
+			}
+
 			roles := protocol.RolesFromContext(r.Context())
 			if len(roles) == 0 {
 				writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
