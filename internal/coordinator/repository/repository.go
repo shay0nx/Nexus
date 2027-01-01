@@ -48,10 +48,20 @@ type FileRepository interface {
 	ChunksOnNode(ctx context.Context, nodeID string) ([]model.NodeChunk, error)
 }
 
-// MetadataRepository composes NodeRepository and FileRepository.
+// [SADP: ISP - Interface Segregation Principle]
+// ShareRepository manages owner-issued, revocable zero-knowledge file share grants.
+type ShareRepository interface {
+	CreateFileShare(ctx context.Context, share model.FileShare) error
+	GetFileShare(ctx context.Context, shareID string) (model.FileShare, error)
+	ListFileSharesByOwner(ctx context.Context, fileIDHash, ownerID string) ([]model.FileShare, error)
+	RevokeFileShareForOwner(ctx context.Context, shareID, ownerID string) error
+}
+
+// MetadataRepository composes NodeRepository, FileRepository, and ShareRepository.
 type MetadataRepository interface {
 	NodeRepository
 	FileRepository
+	ShareRepository
 }
 
 // CacheStatsProvider is optionally implemented by caching repository proxies to expose hit/miss metrics.
@@ -530,4 +540,139 @@ ORDER BY file_id_hash ASC, chunk_index ASC`
 		return nil, fmt.Errorf("repository: iterate chunks on node %s: %w", nodeID, err)
 	}
 	return chunks, nil
+}
+
+func (r *SQLiteMetadataRepository) CreateFileShare(ctx context.Context, share model.FileShare) error {
+	const q = `
+INSERT INTO file_shares (id, file_id_hash, created_by, token_hash, expires_at, revoked, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)`
+	var expiresAt any
+	if share.ExpiresAt != nil {
+		expiresAt = share.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	revokedInt := 0
+	if share.Revoked {
+		revokedInt = 1
+	}
+	createdAt := share.CreatedAt.UTC()
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	if _, err := r.db.ExecContext(ctx, q,
+		share.ID,
+		share.FileIDHash,
+		share.CreatedBy,
+		share.TokenHash,
+		expiresAt,
+		revokedInt,
+		createdAt.Format(time.RFC3339),
+	); err != nil {
+		return fmt.Errorf("repository: create file share %s: %w", share.ID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) GetFileShare(ctx context.Context, shareID string) (model.FileShare, error) {
+	const q = `
+SELECT id, file_id_hash, created_by, token_hash, expires_at, revoked, created_at
+FROM file_shares
+WHERE id = ?`
+	var (
+		s          model.FileShare
+		expiresRaw sql.NullString
+		revokedInt int
+		createdRaw string
+	)
+	err := r.db.QueryRowContext(ctx, q, shareID).Scan(
+		&s.ID, &s.FileIDHash, &s.CreatedBy, &s.TokenHash, &expiresRaw, &revokedInt, &createdRaw,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.FileShare{}, fmt.Errorf("repository: share %s: %w", shareID, model.ErrNotFound)
+		}
+		return model.FileShare{}, fmt.Errorf("repository: get share %s: %w", shareID, err)
+	}
+	s.Revoked = revokedInt != 0
+	if expiresRaw.Valid && expiresRaw.String != "" {
+		t, err := parseSQLiteDatetime(expiresRaw.String)
+		if err != nil {
+			return model.FileShare{}, fmt.Errorf("repository: parse share expires_at %s: %w", shareID, err)
+		}
+		s.ExpiresAt = &t
+	}
+	createdAt, err := parseSQLiteDatetime(createdRaw)
+	if err != nil {
+		return model.FileShare{}, fmt.Errorf("repository: parse share created_at %s: %w", shareID, err)
+	}
+	s.CreatedAt = createdAt
+	return s, nil
+}
+
+func (r *SQLiteMetadataRepository) ListFileSharesByOwner(ctx context.Context, fileIDHash, ownerID string) ([]model.FileShare, error) {
+	const q = `
+SELECT id, file_id_hash, created_by, token_hash, expires_at, revoked, created_at
+FROM file_shares
+WHERE file_id_hash = ? AND created_by = ?
+ORDER BY created_at DESC, id ASC`
+	rows, err := r.db.QueryContext(ctx, q, fileIDHash, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("repository: list shares for file %s: %w", fileIDHash, err)
+	}
+	defer rows.Close()
+
+	var shares []model.FileShare
+	for rows.Next() {
+		var (
+			s          model.FileShare
+			expiresRaw sql.NullString
+			revokedInt int
+			createdRaw string
+		)
+		if err := rows.Scan(&s.ID, &s.FileIDHash, &s.CreatedBy, &s.TokenHash, &expiresRaw, &revokedInt, &createdRaw); err != nil {
+			return nil, fmt.Errorf("repository: scan file share: %w", err)
+		}
+		s.Revoked = revokedInt != 0
+		if expiresRaw.Valid && expiresRaw.String != "" {
+			t, err := parseSQLiteDatetime(expiresRaw.String)
+			if err != nil {
+				return nil, fmt.Errorf("repository: parse share expires_at %s: %w", s.ID, err)
+			}
+			s.ExpiresAt = &t
+		}
+		createdAt, err := parseSQLiteDatetime(createdRaw)
+		if err != nil {
+			return nil, fmt.Errorf("repository: parse share created_at %s: %w", s.ID, err)
+		}
+		s.CreatedAt = createdAt
+		shares = append(shares, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate file shares: %w", err)
+	}
+	return shares, nil
+}
+
+func (r *SQLiteMetadataRepository) RevokeFileShareForOwner(ctx context.Context, shareID, ownerID string) error {
+	const q = `UPDATE file_shares SET revoked = 1 WHERE id = ? AND created_by = ?`
+	res, err := r.db.ExecContext(ctx, q, shareID, ownerID)
+	if err != nil {
+		return fmt.Errorf("repository: revoke share %s: %w", shareID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected revoke share %s: %w", shareID, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: share %s: %w", shareID, model.ErrNotFound)
+	}
+	return nil
+}
+
+func parseSQLiteDatetime(raw string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported sqlite datetime %q", raw)
 }

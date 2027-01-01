@@ -14,9 +14,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"nexus/internal/auth"
 	coordmw "nexus/internal/coordinator/middleware"
@@ -29,6 +31,7 @@ import (
 const (
 	maxControlBodyBytes int64 = 64 << 10 // 64 KiB
 	maxCommitBodyBytes  int64 = 16 << 20 // 16 MiB
+	shareChunkTokenTTL        = 5 * time.Minute
 )
 
 // [SADP: DIP]
@@ -42,6 +45,10 @@ type CoordinatorAPI interface {
 	ListUserFiles(ctx context.Context, ownerID string) ([]model.FileRecord, error)
 	LookupFile(ctx context.Context, ownerID, fileIDHash string) (service.FileView, error)
 	DeleteFile(ctx context.Context, ownerID, fileIDHash string) error
+	CreateFileShare(ctx context.Context, ownerID, fileIDHash string, ttl time.Duration) (service.CreatedShareView, error)
+	ListFileShares(ctx context.Context, ownerID, fileIDHash string) ([]model.FileShare, error)
+	RevokeFileShare(ctx context.Context, ownerID, shareID string) error
+	LookupSharedFile(ctx context.Context, shareID, shareSecret string) (service.FileView, error)
 	Status(ctx context.Context) (service.StatusView, error)
 	NodeChunks(ctx context.Context, nodeID string) (service.NodeChunksView, error)
 }
@@ -64,6 +71,19 @@ func WithAuth(requireAuth, requireNode coordmw.Middleware) Option {
 	}
 }
 
+// WithJWTSecret configures the HS256 signing secret used to mint short-lived read-only
+// RoleShare chunk tokens on validated GET /shares/{shareId} lookups.
+func WithJWTSecret(secret []byte) Option {
+	return func(h *Handler) {
+		if len(secret) == 0 {
+			h.jwtSecret = nil
+			return
+		}
+		h.jwtSecret = make([]byte, len(secret))
+		copy(h.jwtSecret, secret)
+	}
+}
+
 // [SADP: SRP - Single Responsibility Principle]
 // Handler exposes the Coordinator's REST API endpoints.
 type Handler struct {
@@ -72,6 +92,7 @@ type Handler struct {
 	logStore    *observability.LogStore
 	requireAuth coordmw.Middleware
 	requireNode coordmw.Middleware
+	jwtSecret   []byte
 }
 
 // New constructs a Handler with its CoordinatorAPI, Logger, and optional dependencies injected.
@@ -89,9 +110,10 @@ func New(api CoordinatorAPI, logger *observability.Logger, opts ...Option) *Hand
 }
 
 // [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
-// Register mounts all Coordinator HTTP routes onto mux with three distinct middleware boundaries:
+// Register mounts all Coordinator HTTP routes onto mux with distinct middleware boundaries:
 //   - RequireNodeToken on internal Storage Node routes (/nodes/register, /nodes/heartbeat)
-//   - RequireAuth on authenticated user file routes (/files, /files/allocate, /files/commit, /files/{idHash})
+//   - RequireAuth on authenticated user file & share management routes (/files, /files/{idHash}, /files/{idHash}/shares, DELETE /shares/{shareId})
+//   - Share-token-validated GET /shares/{shareId} (constant-time SHA-256(X-Share-Token) verification)
 //   - RequireAuth -> RequireRole("admin") on system telemetry routes (/dashboard, /status, /api/logs, /api/nodes, /api/nodes/{id}/chunks, /api/health)
 func (h *Handler) Register(mux *http.ServeMux) {
 	nodeMW := h.requireNode
@@ -110,12 +132,18 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /nodes/register", nodeMW(http.HandlerFunc(h.handleRegisterNode)))
 	mux.Handle("POST /nodes/heartbeat", nodeMW(http.HandlerFunc(h.handleHeartbeat)))
 
-	// 2. Authenticated User File routes (JWT RequireAuth + strict SQL owner_id isolation).
+	// 2. Authenticated User File & Share Management routes (JWT RequireAuth + strict SQL owner_id isolation).
 	mux.Handle("POST /files/allocate", authMW(http.HandlerFunc(h.handleAllocate)))
 	mux.Handle("POST /files/commit", authMW(http.HandlerFunc(h.handleCommit)))
 	mux.Handle("GET /files", authMW(http.HandlerFunc(h.handleListUserFiles)))
 	mux.Handle("GET /files/{idHash}", authMW(http.HandlerFunc(h.handleLookupFile)))
 	mux.Handle("DELETE /files/{idHash}", authMW(http.HandlerFunc(h.handleDeleteFile)))
+	mux.Handle("POST /files/{idHash}/shares", authMW(http.HandlerFunc(h.handleCreateShare)))
+	mux.Handle("GET /files/{idHash}/shares", authMW(http.HandlerFunc(h.handleListShares)))
+	mux.Handle("DELETE /shares/{shareId}", authMW(http.HandlerFunc(h.handleRevokeShare)))
+
+	// 2b. Zero-Knowledge Share Lookup (validated via constant-time SHA-256(X-Share-Token); never sees decryption keys).
+	mux.HandleFunc("GET /shares/{shareId}", h.handleLookupSharedFile)
 
 	// 3. Admin Telemetry & System Health routes (JWT RequireAuth -> RequireRole("admin")).
 	mux.Handle("GET /nodes", adminOnly(http.HandlerFunc(h.handleListNodes)))
@@ -347,6 +375,146 @@ func (h *Handler) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleCreateShare(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
+	idHash := r.PathValue("idHash")
+	ctx := observability.ContextWithFileID(r.Context(), idHash)
+
+	var req protocol.CreateShareRequest
+	if r.Body != nil {
+		limited := http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+		defer limited.Close()
+		if err := json.NewDecoder(limited).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{Error: "request body too large"})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "invalid JSON request body"})
+			return
+		}
+	}
+	if req.ExpiresInSeconds < 0 {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "expiresInSeconds must be >= 0"})
+		return
+	}
+
+	created, err := h.api.CreateFileShare(ctx, ownerID, idHash, time.Duration(req.ExpiresInSeconds)*time.Second)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, protocol.CreateShareResponse{
+		ShareID:     created.Share.ID,
+		FileIDHash:  created.Share.FileIDHash,
+		ShareSecret: created.ShareSecret,
+		ExpiresAt:   created.Share.ExpiresAt,
+		CreatedAt:   created.Share.CreatedAt,
+	})
+}
+
+func (h *Handler) handleListShares(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
+	idHash := r.PathValue("idHash")
+	ctx := observability.ContextWithFileID(r.Context(), idHash)
+
+	shares, err := h.api.ListFileShares(ctx, ownerID, idHash)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	now := time.Now().UTC()
+	out := make([]protocol.ShareInfo, 0, len(shares))
+	for _, s := range shares {
+		expired := s.ExpiresAt != nil && !now.Before(*s.ExpiresAt)
+		out = append(out, protocol.ShareInfo{
+			ShareID:    s.ID,
+			FileIDHash: s.FileIDHash,
+			ExpiresAt:  s.ExpiresAt,
+			Revoked:    s.Revoked,
+			Expired:    expired,
+			CreatedAt:  s.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, protocol.ListSharesResponse{Shares: out})
+}
+
+func (h *Handler) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
+	ownerID := auth.UserIDFromContext(r.Context())
+	if ownerID == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "authentication required"})
+		return
+	}
+	shareID := r.PathValue("shareId")
+	if err := h.api.RevokeFileShare(r.Context(), ownerID, shareID); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleLookupSharedFile(w http.ResponseWriter, r *http.Request) {
+	shareID := strings.TrimSpace(r.PathValue("shareId"))
+	shareSecret := strings.TrimSpace(r.Header.Get(protocol.HeaderShareToken))
+	if shareSecret == "" {
+		writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "missing X-Share-Token header"})
+		return
+	}
+
+	view, err := h.api.LookupSharedFile(r.Context(), shareID, shareSecret)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	chunks := make([]protocol.ChunkURLs, 0, len(view.Chunks))
+	for _, ch := range view.Chunks {
+		urls := make([]string, 0, len(ch.Nodes))
+		for _, n := range ch.Nodes {
+			urls = append(urls, strings.TrimRight(n.Address, "/")+"/chunks/"+ch.Hash)
+		}
+		chunks = append(chunks, protocol.ChunkURLs{
+			Index: ch.Index,
+			Hash:  ch.Hash,
+			URLs:  urls,
+		})
+	}
+
+	var chunkReadToken string
+	if len(h.jwtSecret) > 0 {
+		now := time.Now().UTC()
+		tok, err := auth.SignJWT(auth.Claims{
+			Subject:   "share:" + shareID,
+			Role:      protocol.RoleShare,
+			IssuedAt:  now.Unix(),
+			ExpiresAt: now.Add(shareChunkTokenTTL).Unix(),
+		}, h.jwtSecret)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		chunkReadToken = tok
+	}
+
+	writeJSON(w, http.StatusOK, protocol.FileLookupResponse{
+		FileIDHash:     view.Record.FileIDHash,
+		Manifest:       json.RawMessage(view.Record.ManifestJSON),
+		HealthState:    view.Record.HealthState,
+		AccessCount:    view.Record.AccessCount,
+		TargetReplicas: view.Record.TargetReplicas,
+		Chunks:         chunks,
+		ChunkReadToken: chunkReadToken,
+	})
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {

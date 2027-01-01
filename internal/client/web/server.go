@@ -96,10 +96,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/google/login", s.handleProxyAuthRedirect)
 	mux.HandleFunc("GET /auth/google/callback", s.handleProxyAuthRedirect)
 
-	// Authenticated, owner-scoped local encryption & vault routes.
+	// Authenticated, owner-scoped local encryption, vault & zero-knowledge share routes.
 	mux.HandleFunc("POST /api/upload", s.handleUploadSSE)
 	mux.HandleFunc("GET /api/files", s.handleListFiles)
 	mux.HandleFunc("DELETE /api/files/{id}", s.handleDeleteFile)
+	mux.HandleFunc("POST /api/files/{id}/shares", s.handleCreateShare)
+	mux.HandleFunc("GET /api/files/{id}/shares", s.handleListShares)
+	mux.HandleFunc("DELETE /api/shares/{shareId}", s.handleRevokeShare)
 	mux.HandleFunc("GET /api/download/{id}", s.handleDownloadByID)
 	mux.HandleFunc("GET /api/download-token", s.handleDownloadByToken)
 
@@ -499,18 +502,164 @@ func (s *Server) handleDownloadByID(w http.ResponseWriter, r *http.Request) {
 	s.streamVerifiedDownload(w, r, user.Token, entry.ShareToken, entry.DisplayName)
 }
 
-func (s *Server) handleDownloadByToken(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	user, code, errMsg := s.authenticateRequest(r)
 	if user == nil {
 		writeJSONError(w, code, errMsg)
 		return
 	}
+	if s.vault == nil {
+		writeJSONError(w, http.StatusNotFound, "vault not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	entry, err := s.vault.GetForOwner(id, user.ID)
+	if err != nil {
+		if errors.Is(err, vault.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req protocol.CreateShareRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+			return
+		}
+	}
+	if req.ExpiresInSeconds < 0 {
+		writeJSONError(w, http.StatusBadRequest, "expiresInSeconds must be >= 0")
+		return
+	}
+
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 10*time.Second, facade.WithBearerToken(user.Token))
+	resp, err := coord.CreateShare(r.Context(), entry.FileIDHash, req.ExpiresInSeconds)
+	if err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "HTTP 404") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "HTTP 401") {
+			status = http.StatusUnauthorized
+		} else if strings.Contains(err.Error(), "HTTP 400") {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+
+	delegatedToken, err := facade.FormatDelegatedShareToken(resp.ShareID, resp.ShareSecret, entry.ShareToken)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to format delegated share token: "+err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"shareId":    resp.ShareID,
+		"fileIdHash": resp.FileIDHash,
+		"shareToken": delegatedToken,
+		"expiresAt":  resp.ExpiresAt,
+		"createdAt":  resp.CreatedAt,
+	})
+}
+
+func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
+	if s.vault == nil {
+		writeJSONError(w, http.StatusNotFound, "vault not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	entry, err := s.vault.GetForOwner(id, user.ID)
+	if err != nil {
+		if errors.Is(err, vault.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 10*time.Second, facade.WithBearerToken(user.Token))
+	shares, err := coord.ListShares(r.Context(), entry.FileIDHash)
+	if err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "HTTP 404") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "HTTP 401") {
+			status = http.StatusUnauthorized
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	if shares == nil {
+		shares = []protocol.ShareInfo{}
+	}
+	writeJSON(w, http.StatusOK, protocol.ListSharesResponse{Shares: shares})
+}
+
+func (s *Server) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
+	shareID := strings.TrimSpace(r.PathValue("shareId"))
+	if shareID == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing shareId")
+		return
+	}
+
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 10*time.Second, facade.WithBearerToken(user.Token))
+	if err := coord.RevokeShare(r.Context(), shareID); err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "HTTP 404") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "HTTP 401") {
+			status = http.StatusUnauthorized
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDownloadByToken(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if token == "" {
 		writeJSONError(w, http.StatusBadRequest, "missing 'token' query parameter")
 		return
 	}
-	s.streamVerifiedDownload(w, r, user.Token, token, "")
+	parsed, err := facade.ParseAnyShareToken(token)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var userJWT string
+	if parsed.IsDelegatedShare() {
+		// Delegated nxs1.<shareId>.<shareSecret>.<zkPayload> tokens are authorized by the
+		// Coordinator via SHA-256(shareSecret) and receive a short-lived RoleShare chunk token.
+		if u, _, _ := s.authenticateRequest(r); u != nil {
+			userJWT = u.Token
+		}
+	} else {
+		// Raw owner nexus1.<...> tokens strictly require owner authentication.
+		user, code, errMsg := s.authenticateRequest(r)
+		if user == nil {
+			writeJSONError(w, code, errMsg)
+			return
+		}
+		userJWT = user.Token
+	}
+
+	s.streamVerifiedDownload(w, r, userJWT, token, "")
 }
 
 func (s *Server) streamVerifiedDownload(w http.ResponseWriter, r *http.Request, userJWT, shareToken, preferredName string) {

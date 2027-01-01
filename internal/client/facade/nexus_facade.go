@@ -575,28 +575,43 @@ func (f *DownloadFacade) DownloadMemory(ctx context.Context, shareID string) (*D
 		ctx = observability.ContextWithTraceID(ctx, traceID)
 	}
 
-	// 1. Parse share token and compute H(ID) locally.
-	rawIDHex, rootSecret, err := ParseShareToken(shareID)
+	// 1. Parse owner or delegated share token and compute H(ID) locally.
+	parsed, err := ParseAnyShareToken(shareID)
 	if err != nil {
 		return nil, err
 	}
-	fileIDHash := nxcrypto.HashID(rawIDHex)
+	fileIDHash := nxcrypto.HashID(parsed.RawIDHex)
 	ctx = observability.ContextWithFileID(ctx, fileIDHash)
 
-	hybridPriv, expectedSignPub, _, err := deriveShareKeys(rootSecret)
+	hybridPriv, expectedSignPub, _, err := deriveShareKeys(parsed.RootSecret)
 	if err != nil {
 		return nil, err
 	}
 	provider := f.factory.Default()
 
 	if f.logger != nil {
-		f.logger.Info(ctx, "starting zero-knowledge download")
+		f.logger.Info(ctx, "starting zero-knowledge download", "delegatedShare", parsed.IsDelegatedShare())
 	}
 
 	// 2. Fetch signed manifest and live chunk URLs from Coordinator.
-	lookup, err := f.coord.Lookup(ctx, fileIDHash)
-	if err != nil {
-		return nil, fmt.Errorf("facade: coordinator lookup: %w", err)
+	var lookup protocol.FileLookupResponse
+	if parsed.IsDelegatedShare() {
+		sc, ok := f.coord.(SharedDownloadCoordinator)
+		if !ok {
+			return nil, fmt.Errorf("facade: coordinator client does not support delegated share lookups")
+		}
+		lookup, err = sc.LookupShared(ctx, parsed.ShareID, parsed.ShareSecret)
+		if err != nil {
+			return nil, fmt.Errorf("facade: coordinator shared lookup: %w", err)
+		}
+	} else {
+		lookup, err = f.coord.Lookup(ctx, fileIDHash)
+		if err != nil {
+			return nil, fmt.Errorf("facade: coordinator lookup: %w", err)
+		}
+	}
+	if lookup.ChunkReadToken != "" {
+		ctx = resilience.ContextWithBearerToken(ctx, lookup.ChunkReadToken)
 	}
 
 	// 3. Unmarshal and verify Ed25519 manifest signature against expectedSignPub derived from share token.

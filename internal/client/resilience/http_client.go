@@ -268,9 +268,30 @@ func (f *ResilientChunkFetcher) putOnce(ctx context.Context, targetURL string, d
 	return nil
 }
 
+type bearerTokenContextKey struct{}
+
+// ContextWithBearerToken attaches a scoped Bearer token (e.g., a 5-minute RoleShare chunk read token)
+// to ctx for ResilientChunkFetcher requests when Config.AuthToken is empty.
+func ContextWithBearerToken(ctx context.Context, token string) context.Context {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, bearerTokenContextKey{}, token)
+}
+
+// BearerTokenFromContext returns the Bearer token attached to ctx via ContextWithBearerToken, if any.
+func BearerTokenFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	tok, _ := ctx.Value(bearerTokenContextKey{}).(string)
+	return strings.TrimSpace(tok)
+}
+
 // [SADP: Observability - Structured Logs & Correlation IDs]
 // [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
-// Propagates traceId, fileId, and the Client Bearer token across HTTP hops to Storage Nodes.
+// Propagates traceId, fileId, and the Client/Share Bearer token across HTTP hops to Storage Nodes.
 func (f *ResilientChunkFetcher) applyHeaders(ctx context.Context, req *http.Request) {
 	if traceID := observability.TraceIDFromContext(ctx); traceID != "" {
 		req.Header.Set(observability.HeaderTraceID, traceID)
@@ -280,6 +301,8 @@ func (f *ResilientChunkFetcher) applyHeaders(ctx context.Context, req *http.Requ
 	}
 	if tok := strings.TrimSpace(f.cfg.AuthToken); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if ctxTok := BearerTokenFromContext(ctx); ctxTok != "" {
+		req.Header.Set("Authorization", "Bearer "+ctxTok)
 	}
 }
 

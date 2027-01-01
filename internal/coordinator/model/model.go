@@ -69,3 +69,15 @@ type NodeChunk struct {
 	ChunkIndex int
 	ChunkHash  string
 }
+
+// FileShare represents an owner-issued, revocable share grant for a single blinded file H(ID).
+// Stores only SHA-256(shareSecret) in TokenHash; decryption keys never touch the Coordinator.
+type FileShare struct {
+	ID         string
+	FileIDHash string
+	CreatedBy  string
+	TokenHash  string
+	ExpiresAt  *time.Time
+	Revoked    bool
+	CreatedAt  time.Time
+}

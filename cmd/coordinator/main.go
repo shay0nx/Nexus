@@ -157,6 +157,7 @@ func main() {
 		logger,
 		handler.WithLogStore(logStore),
 		handler.WithAuth(requireAuth, requireNode),
+		handler.WithJWTSecret(jwtSecret),
 	).Register(mux)
 
 	// [SADP: Decorator Pattern - HTTP Middleware Stack] Logging -> RateLimit -> mux (per-route RBAC).

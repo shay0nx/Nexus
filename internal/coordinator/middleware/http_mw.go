@@ -215,6 +215,10 @@ func RequireAuth(verifier TokenVerifier) Middleware {
 				writeJSONError(w, http.StatusUnauthorized, "invalid or expired token")
 				return
 			}
+			if claims.Role != auth.RoleUser && claims.Role != auth.RoleAdmin {
+				writeJSONError(w, http.StatusForbidden, "forbidden: insufficient role permissions")
+				return
+			}
 			ctx := auth.ContextWithClaims(r.Context(), claims)
 			ctx = protocol.ContextWithRole(ctx, claims.Role)
 			next.ServeHTTP(w, r.WithContext(ctx))
