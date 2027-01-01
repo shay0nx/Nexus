@@ -30,6 +30,13 @@ type DownloadCoordinator interface {
 }
 
 // [SADP: ISP & DIP]
+// SharedDownloadCoordinator is optionally implemented by Coordinator clients that support
+// delegated zero-knowledge share lookups via GET /shares/{shareId}.
+type SharedDownloadCoordinator interface {
+	LookupShared(ctx context.Context, shareID, shareSecret string) (protocol.FileLookupResponse, error)
+}
+
+// [SADP: ISP & DIP]
 // StatusCoordinator exposes only the cluster status overview call needed by the CLI status command.
 type StatusCoordinator interface {
 	Status(ctx context.Context) (protocol.StatusResponse, error)
@@ -56,9 +63,10 @@ func WithBearerToken(token string) CoordinatorClientOption {
 }
 
 var (
-	_ UploadCoordinator   = (*HTTPCoordinatorClient)(nil)
-	_ DownloadCoordinator = (*HTTPCoordinatorClient)(nil)
-	_ StatusCoordinator   = (*HTTPCoordinatorClient)(nil)
+	_ UploadCoordinator         = (*HTTPCoordinatorClient)(nil)
+	_ DownloadCoordinator       = (*HTTPCoordinatorClient)(nil)
+	_ SharedDownloadCoordinator = (*HTTPCoordinatorClient)(nil)
+	_ StatusCoordinator         = (*HTTPCoordinatorClient)(nil)
 )
 
 // NewHTTPCoordinatorClient constructs an HTTP client targeting the Coordinator at baseURL.
@@ -161,7 +169,47 @@ func (c *HTTPCoordinatorClient) DeleteFile(ctx context.Context, fileIDHash strin
 	return c.doJSON(ctx, http.MethodDelete, c.baseURL+"/files/"+fileIDHash, nil, nil)
 }
 
+// CreateShare creates a revocable share grant for an owned file via POST /files/{idHash}/shares.
+// Only blinded fileIDHash and optional TTL are sent; decryption keys never leave the client.
+func (c *HTTPCoordinatorClient) CreateShare(ctx context.Context, fileIDHash string, expiresInSeconds int64) (protocol.CreateShareResponse, error) {
+	var resp protocol.CreateShareResponse
+	req := protocol.CreateShareRequest{ExpiresInSeconds: expiresInSeconds}
+	if err := c.doJSON(ctx, http.MethodPost, c.baseURL+"/files/"+fileIDHash+"/shares", req, &resp); err != nil {
+		return protocol.CreateShareResponse{}, err
+	}
+	return resp, nil
+}
+
+// ListShares lists all share grants created by the authenticated user for fileIDHash.
+func (c *HTTPCoordinatorClient) ListShares(ctx context.Context, fileIDHash string) ([]protocol.ShareInfo, error) {
+	var resp protocol.ListSharesResponse
+	if err := c.doJSON(ctx, http.MethodGet, c.baseURL+"/files/"+fileIDHash+"/shares", nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Shares, nil
+}
+
+// RevokeShare revokes a share grant created by the authenticated user via DELETE /shares/{shareId}.
+func (c *HTTPCoordinatorClient) RevokeShare(ctx context.Context, shareID string) error {
+	return c.doJSON(ctx, http.MethodDelete, c.baseURL+"/shares/"+shareID, nil, nil)
+}
+
+// LookupShared fetches the signed manifest, live replica URLs, and a short-lived read-only
+// ChunkReadToken via GET /shares/{shareId} authenticated with X-Share-Token: <shareSecret>.
+func (c *HTTPCoordinatorClient) LookupShared(ctx context.Context, shareID, shareSecret string) (protocol.FileLookupResponse, error) {
+	var resp protocol.FileLookupResponse
+	headers := map[string]string{protocol.HeaderShareToken: shareSecret}
+	if err := c.doJSONWithHeaders(ctx, http.MethodGet, c.baseURL+"/shares/"+shareID, nil, &resp, headers, false); err != nil {
+		return protocol.FileLookupResponse{}, err
+	}
+	return resp, nil
+}
+
 func (c *HTTPCoordinatorClient) doJSON(ctx context.Context, method, endpoint string, reqBody any, respBody any) error {
+	return c.doJSONWithHeaders(ctx, method, endpoint, reqBody, respBody, nil, true)
+}
+
+func (c *HTTPCoordinatorClient) doJSONWithHeaders(ctx context.Context, method, endpoint string, reqBody any, respBody any, extraHeaders map[string]string, sendBearer bool) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -187,8 +235,13 @@ func (c *HTTPCoordinatorClient) doJSON(ctx context.Context, method, endpoint str
 	if fileID := observability.FileIDFromContext(ctx); fileID != "" {
 		req.Header.Set(observability.HeaderFileID, fileID)
 	}
-	if c.authToken != "" {
+	if sendBearer && c.authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	}
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
 	}
 
 	resp, err := c.client.Do(req)

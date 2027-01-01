@@ -106,6 +106,7 @@ type FileLookupResponse struct {
 	AccessCount    int             `json:"accessCount"`
 	TargetReplicas int             `json:"targetReplicas"`
 	Chunks         []ChunkURLs     `json:"chunks"`
+	ChunkReadToken string          `json:"chunkReadToken,omitempty"`
 }
 
 // FileStatus summarizes a file's health and replica counts for GET /status.
@@ -145,4 +146,35 @@ type UserFileItem struct {
 	TargetReplicas int       `json:"targetReplicas"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// CreateShareRequest optionally specifies a share TTL in seconds (0 = never expires).
+type CreateShareRequest struct {
+	ExpiresInSeconds int64 `json:"expiresInSeconds,omitempty"`
+}
+
+// CreateShareResponse returns the newly minted shareId and one-time shareSecret.
+// The Client combines these locally with its zero-knowledge decryption secret; the Coordinator
+// never observes or stores the file's encryption keys or plaintext filename.
+type CreateShareResponse struct {
+	ShareID     string     `json:"shareId"`
+	FileIDHash  string     `json:"fileIdHash"`
+	ShareSecret string     `json:"shareSecret"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+}
+
+// ShareInfo describes a share grant owned by the authenticated user.
+type ShareInfo struct {
+	ShareID    string     `json:"shareId"`
+	FileIDHash string     `json:"fileIdHash"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	Revoked    bool       `json:"revoked"`
+	Expired    bool       `json:"expired"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// ListSharesResponse wraps the share grants for a single owned file.
+type ListSharesResponse struct {
+	Shares []ShareInfo `json:"shares"`
 }

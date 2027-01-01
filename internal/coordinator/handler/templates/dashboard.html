@@ -757,14 +757,41 @@
             "</tr>";
         }).join("");
 
+        async function copyHashText(text) {
+          const str = String(text == null ? "" : text);
+          if (navigator.clipboard && window.isSecureContext) {
+            try {
+              await navigator.clipboard.writeText(str);
+              return true;
+            } catch (_) {}
+          }
+          const ta = document.createElement("textarea");
+          ta.value = str;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.top = "-9999px";
+          ta.style.left = "-9999px";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          let ok = false;
+          try {
+            ta.focus();
+            ta.select();
+            ta.setSelectionRange(0, str.length);
+            ok = document.execCommand("copy");
+          } catch (_) {
+            ok = false;
+          } finally {
+            document.body.removeChild(ta);
+          }
+          return ok;
+        }
+
         tbody.querySelectorAll(".copy-hash").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            if (navigator.clipboard) {
-              navigator.clipboard.writeText(btn.dataset.copy).then(function () {
-                btn.textContent = "Copied";
-                setTimeout(function () { btn.textContent = "Copy"; }, 1200);
-              });
-            }
+          btn.addEventListener("click", async function () {
+            const ok = await copyHashText(btn.dataset.copy);
+            btn.textContent = ok ? "Copied!" : "Failed";
+            setTimeout(function () { btn.textContent = "Copy"; }, 1400);
           });
         });
       }

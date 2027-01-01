@@ -417,11 +417,46 @@
     .admin-only { display: none; }
     body.is-admin .admin-only { display: inline-flex; }
     body.is-admin .nav-tab.admin-only { display: inline-block; }
+
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 9999;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--green);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      display: none;
+    }
+    .toast.err { border-color: var(--red); background: #261019; color: #fecaca; }
+    .toast.show { display: block; }
+
+    .share-incoming {
+      margin-bottom: 16px;
+      padding: 14px;
+      border-radius: 10px;
+      background: var(--accent-bg);
+      border: 1px solid var(--accent);
+      display: none;
+    }
+    .share-incoming strong { display: block; margin-bottom: 4px; }
   </style>
 </head>
 <body data-coordinator-url="{{.CoordinatorURL}}">
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
   <!-- AUTH VIEW (Login / Register) -->
   <div id="auth-view" class="auth-wrap" style="display:none;">
+    <div id="share-incoming" class="share-incoming">
+      <strong>Zero-Knowledge Shared File Detected</strong>
+      <div class="muted" style="margin-bottom:10px;">This link contains a revocable share grant plus local decryption secrets. Decrypt and download directly without signing in:</div>
+      <button type="button" class="btn btn-block" id="share-incoming-btn">Decrypt &amp; Download Shared File</button>
+    </div>
     <div class="card-box">
       <div class="card-head">
         <h2>NEXUS Zero-Knowledge Sign In</h2>
@@ -534,7 +569,7 @@
           <button type="button" class="btn btn-ghost" id="refresh-vault-btn">Refresh Vault</button>
         </div>
         <div class="toolbar">
-          <input type="text" id="direct-token-input" placeholder="Paste any external nexus1.<token> to verify &amp; download directly..." />
+          <input type="text" id="direct-token-input" placeholder="Paste any nxs1.<shareToken> or your own nexus1.<token> to verify &amp; download..." />
           <button type="button" class="btn btn-ghost" id="direct-token-btn">Verify &amp; Download Token</button>
         </div>
         <div class="table-wrap">
@@ -553,6 +588,55 @@
               <tr class="empty-row"><td colspan="6">Loading local vault&hellip;</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- Zero-Knowledge Share Management Panel -->
+      <div class="card-box" id="share-panel" style="display:none;">
+        <div class="card-head">
+          <h2 id="share-panel-title">Zero-Knowledge File Sharing</h2>
+          <button type="button" class="btn btn-ghost" id="share-panel-close">Close</button>
+        </div>
+        <div class="card-body">
+          <p class="muted" style="margin-top:0;">
+            Generate a revocable <span class="mono">nxs1.&lt;shareId&gt;.&lt;secret&gt;.&lt;zkKey&gt;</span> token for this file. The Coordinator stores only <span class="mono">SHA-256(secret)</span> and never sees decryption keys or filenames.
+          </p>
+          <div class="toolbar" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:14px;">
+            <label for="share-ttl-select" class="muted">Expiry:</label>
+            <select id="share-ttl-select">
+              <option value="0">Never expires</option>
+              <option value="3600">1 hour</option>
+              <option value="86400" selected>24 hours</option>
+              <option value="604800">7 days</option>
+            </select>
+            <button type="button" class="btn" id="share-generate-btn">Generate Share Token</button>
+          </div>
+
+          <div class="result-box" id="share-created-box" style="margin-top:0;margin-bottom:14px;">
+            <div><strong>Share Token Generated</strong> <span class="muted" id="share-created-meta"></span></div>
+            <div class="token-row">
+              <input type="text" readonly id="share-created-token" />
+              <button type="button" class="btn btn-ghost" id="share-copy-token-btn">Copy Share Token</button>
+              <button type="button" class="btn btn-ghost" id="share-copy-link-btn">Copy Share Link</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Share ID</th>
+                  <th>Created</th>
+                  <th>Expires</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="share-list-tbody">
+                <tr class="empty-row"><td colspan="5">No shares generated for this file yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -730,12 +814,141 @@
       let currentUser = null;
       let authMode = "login";
       let pollTimer = null;
+      let activeShareFile = null;
+      let toastTimer = null;
+      let incomingShareToken = "";
 
       function esc(s) {
         return String(s == null ? "" : s)
           .replace(/&/g, "&amp;").replace(/</g, "&lt;")
           .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
       }
+
+      function showToast(message, isError) {
+        const el = document.getElementById("toast");
+        if (!el) return;
+        el.textContent = message;
+        el.className = "toast show" + (isError ? " err" : "");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          el.classList.remove("show");
+        }, 2600);
+      }
+
+      // Plain-HTTP-safe clipboard helper: uses navigator.clipboard in secure contexts (HTTPS/localhost)
+      // and falls back to a hidden readonly <textarea> + document.execCommand('copy') over plain HTTP.
+      async function copyToClipboard(text) {
+        const str = String(text == null ? "" : text);
+        if (navigator.clipboard && window.isSecureContext) {
+          try {
+            await navigator.clipboard.writeText(str);
+            return true;
+          } catch (_) {}
+        }
+        const ta = document.createElement("textarea");
+        ta.value = str;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-9999px";
+        ta.style.left = "-9999px";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        let ok = false;
+        try {
+          ta.focus();
+          ta.select();
+          ta.setSelectionRange(0, str.length);
+          ok = document.execCommand("copy");
+        } catch (_) {
+          ok = false;
+        } finally {
+          document.body.removeChild(ta);
+        }
+        return ok;
+      }
+
+      async function handleCopyClick(btn, text, origLabel) {
+        const ok = await copyToClipboard(text);
+        if (ok) {
+          if (btn) btn.textContent = "Copied!";
+          showToast("Copied to clipboard", false);
+        } else {
+          if (btn) btn.textContent = "Copy Failed";
+          showToast("Copy failed — please select and copy manually", true);
+        }
+        if (btn) {
+          setTimeout(function () { btn.textContent = origLabel; }, 1400);
+        }
+      }
+
+      function detectIncomingShareToken() {
+        let tok = "";
+        const hash = window.location.hash || "";
+        if (hash.startsWith("#share=")) {
+          try { tok = decodeURIComponent(hash.slice(7)).trim(); } catch (_) { tok = hash.slice(7).trim(); }
+        }
+        if (!tok) {
+          const qp = new URLSearchParams(window.location.search);
+          tok = (qp.get("share") || "").trim();
+        }
+        incomingShareToken = tok;
+        const incomingBox = document.getElementById("share-incoming");
+        if (incomingBox) {
+          incomingBox.style.display = tok ? "block" : "none";
+        }
+      }
+
+      function parseFilenameFromDisposition(headerVal) {
+        if (!headerVal) return "nexus-download.bin";
+        const mStar = /filename\*=UTF-8''([^;]+)/i.exec(headerVal);
+        if (mStar && mStar[1]) {
+          try { return decodeURIComponent(mStar[1]); } catch (_) {}
+        }
+        const mQuoted = /filename="([^"]+)"/i.exec(headerVal);
+        if (mQuoted && mQuoted[1]) return mQuoted[1];
+        const mPlain = /filename=([^;]+)/i.exec(headerVal);
+        if (mPlain && mPlain[1]) return mPlain[1].trim();
+        return "nexus-download.bin";
+      }
+
+      async function downloadByToken(token) {
+        const tok = String(token || "").trim();
+        if (!tok) {
+          showToast("Please enter a share token first", true);
+          return;
+        }
+        try {
+          const resp = await fetch("/api/download-token?token=" + encodeURIComponent(tok), {
+            credentials: "same-origin"
+          });
+          if (!resp.ok) {
+            let msg = "Download failed (HTTP " + resp.status + ")";
+            try {
+              const errData = await resp.json();
+              if (errData && errData.error) msg = errData.error;
+            } catch (_) {}
+            showToast(msg, true);
+            return;
+          }
+          const blob = await resp.blob();
+          const filename = parseFilenameFromDisposition(resp.headers.get("Content-Disposition"));
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+          showToast("Verified & downloaded " + filename, false);
+        } catch (err) {
+          showToast("Download error: " + err.message, true);
+        }
+      }
+
+      document.getElementById("share-incoming-btn").addEventListener("click", function () {
+        if (incomingShareToken) downloadByToken(incomingShareToken);
+      });
 
       function showAuthView(message) {
         currentUser = null;
@@ -1038,9 +1251,9 @@
             '<div class="token-row"><input type="text" readonly value="' + esc(payload.shareToken) + '" id="res-token-field" />' +
             '<button type="button" class="btn btn-ghost" id="res-copy-btn">Copy Token</button></div>';
 
-          document.getElementById("res-copy-btn").addEventListener("click", function () {
-            if (navigator.clipboard) navigator.clipboard.writeText(payload.shareToken);
-            this.textContent = "Copied!";
+          const resCopyBtn = document.getElementById("res-copy-btn");
+          resCopyBtn.addEventListener("click", function () {
+            handleCopyClick(resCopyBtn, payload.shareToken, "Copy Token");
           });
           const traceLink = document.getElementById("res-trace-link");
           if (traceLink) {
@@ -1058,7 +1271,7 @@
         }
       }
 
-      // ---- Tab 2: Local Vault (strictly owner-scoped) ----
+      // ---- Tab 2: Local Vault (strictly owner-scoped) & Zero-Knowledge Sharing ----
       async function loadVault() {
         const tbody = document.getElementById("vault-tbody");
         try {
@@ -1081,24 +1294,34 @@
               '<td>' + padBadge + '</td>' +
               '<td class="muted">' + esc(dt) + '</td>' +
               '<td style="display:flex;gap:8px;flex-wrap:wrap;">' +
+                '<button type="button" class="btn btn-ghost share-file" data-id="' + esc(f.id) + '" data-name="' + esc(f.displayName) + '">Share</button>' +
                 '<button type="button" class="btn btn-ghost copy-tok" data-tok="' + esc(f.shareToken) + '">Copy Token</button>' +
                 '<a class="btn btn-ghost" href="/api/download/' + encodeURIComponent(f.id) + '">Download &amp; Verify</a>' +
                 '<button type="button" class="btn btn-ghost del-file" data-id="' + esc(f.id) + '" style="color:#fca5a5;">Delete</button>' +
               '</td></tr>';
           }).join("");
 
+          tbody.querySelectorAll(".share-file").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              openSharePanel(btn.dataset.id, btn.dataset.name);
+            });
+          });
           tbody.querySelectorAll(".copy-tok").forEach(function (btn) {
             btn.addEventListener("click", function () {
-              if (navigator.clipboard) navigator.clipboard.writeText(btn.dataset.tok);
-              btn.textContent = "Copied!";
-              setTimeout(function () { btn.textContent = "Copy Token"; }, 1200);
+              handleCopyClick(btn, btn.dataset.tok, "Copy Token");
             });
           });
           tbody.querySelectorAll(".del-file").forEach(function (btn) {
             btn.addEventListener("click", async function () {
               if (!confirm("Delete this file from the Coordinator and local vault?")) return;
               const resp = await apiFetch("/api/files/" + encodeURIComponent(btn.dataset.id), { method: "DELETE" });
-              if (resp.ok || resp.status === 204) loadVault();
+              if (resp.ok || resp.status === 204) {
+                if (activeShareFile && activeShareFile.id === btn.dataset.id) {
+                  document.getElementById("share-panel").style.display = "none";
+                  activeShareFile = null;
+                }
+                loadVault();
+              }
             });
           });
         } catch (err) {
@@ -1106,11 +1329,114 @@
         }
       }
 
+      function openSharePanel(fileId, displayName) {
+        activeShareFile = { id: fileId, name: displayName };
+        document.getElementById("share-panel-title").textContent = "Zero-Knowledge Shares — " + displayName;
+        document.getElementById("share-created-box").style.display = "none";
+        document.getElementById("share-created-token").value = "";
+        document.getElementById("share-panel").style.display = "block";
+        loadFileShares(fileId);
+      }
+
+      async function loadFileShares(fileId) {
+        const tbody = document.getElementById("share-list-tbody");
+        tbody.innerHTML = '<tr class="empty-row"><td colspan="5">Loading shares&hellip;</td></tr>';
+        try {
+          const resp = await apiFetch("/api/files/" + encodeURIComponent(fileId) + "/shares", { cache: "no-store" });
+          if (resp.status === 401) return;
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          const shares = Array.isArray(data.shares) ? data.shares : [];
+          if (shares.length === 0) {
+            tbody.innerHTML = '<tr class="empty-row"><td colspan="5">No shares generated for this file yet.</td></tr>';
+            return;
+          }
+          tbody.innerHTML = shares.map(function (s) {
+            const created = new Date(s.createdAt).toLocaleString();
+            const expires = s.expiresAt ? new Date(s.expiresAt).toLocaleString() : "Never";
+            let badge = '<span class="badge b-ok">ACTIVE</span>';
+            if (s.revoked) badge = '<span class="badge b-error">REVOKED</span>';
+            else if (s.expired) badge = '<span class="badge b-warn">EXPIRED</span>';
+            const action = s.revoked
+              ? '<span class="muted">&mdash;</span>'
+              : '<button type="button" class="btn btn-ghost revoke-share-btn" data-sid="' + esc(s.shareId) + '" style="color:#fca5a5;">Revoke</button>';
+            return "<tr>" +
+              '<td class="mono" title="' + esc(s.shareId) + '">' + esc(shortHash(s.shareId)) + '</td>' +
+              '<td class="muted">' + esc(created) + '</td>' +
+              '<td class="muted">' + esc(expires) + '</td>' +
+              '<td>' + badge + '</td>' +
+              '<td>' + action + '</td>' +
+              '</tr>';
+          }).join("");
+
+          tbody.querySelectorAll(".revoke-share-btn").forEach(function (btn) {
+            btn.addEventListener("click", async function () {
+              const sid = btn.dataset.sid;
+              const r = await apiFetch("/api/shares/" + encodeURIComponent(sid), { method: "DELETE" });
+              if (r.ok || r.status === 204) {
+                showToast("Share revoked", false);
+                if (activeShareFile) loadFileShares(activeShareFile.id);
+              } else {
+                showToast("Failed to revoke share (HTTP " + r.status + ")", true);
+              }
+            });
+          });
+        } catch (err) {
+          tbody.innerHTML = '<tr class="empty-row"><td colspan="5">Failed to load shares: ' + esc(err.message) + '</td></tr>';
+        }
+      }
+
+      document.getElementById("share-panel-close").addEventListener("click", function () {
+        document.getElementById("share-panel").style.display = "none";
+        activeShareFile = null;
+      });
+
+      document.getElementById("share-generate-btn").addEventListener("click", async function () {
+        if (!activeShareFile) return;
+        const ttlSec = parseInt(document.getElementById("share-ttl-select").value || "0", 10);
+        const btn = this;
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch("/api/files/" + encodeURIComponent(activeShareFile.id) + "/shares", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ expiresInSeconds: ttlSec })
+          });
+          if (resp.status === 401) return;
+          const data = await resp.json().catch(function () { return {}; });
+          if (!resp.ok) {
+            showToast(data.error || ("Failed to create share (HTTP " + resp.status + ")"), true);
+            return;
+          }
+          document.getElementById("share-created-token").value = data.shareToken || "";
+          document.getElementById("share-created-meta").textContent = data.expiresAt
+            ? "(expires " + new Date(data.expiresAt).toLocaleString() + ")"
+            : "(never expires)";
+          document.getElementById("share-created-box").style.display = "block";
+          showToast("Zero-knowledge share token generated", false);
+          loadFileShares(activeShareFile.id);
+        } catch (err) {
+          showToast("Error generating share: " + err.message, true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("share-copy-token-btn").addEventListener("click", function () {
+        const tok = document.getElementById("share-created-token").value;
+        handleCopyClick(this, tok, "Copy Share Token");
+      });
+
+      document.getElementById("share-copy-link-btn").addEventListener("click", function () {
+        const tok = document.getElementById("share-created-token").value;
+        const link = window.location.origin + "/#share=" + encodeURIComponent(tok);
+        handleCopyClick(this, link, "Copy Share Link");
+      });
+
       document.getElementById("refresh-vault-btn").addEventListener("click", loadVault);
       document.getElementById("direct-token-btn").addEventListener("click", function () {
         const tok = document.getElementById("direct-token-input").value.trim();
-        if (!tok) return;
-        window.location.href = "/api/download-token?token=" + encodeURIComponent(tok);
+        downloadByToken(tok);
       });
 
       // ---- Tab 3: Node Review Dashboard (admin only) ----
@@ -1300,7 +1626,13 @@
         pollLogs();
       });
 
-      bootstrapSession();
+      detectIncomingShareToken();
+      bootstrapSession().then(function () {
+        if (incomingShareToken && currentUser) {
+          document.getElementById("direct-token-input").value = incomingShareToken;
+          switchTab("files");
+        }
+      });
     })();
   </script>
 </body>

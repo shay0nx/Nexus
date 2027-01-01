@@ -87,6 +87,10 @@ func main() {
 		err = runUpload(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
 	case "download":
 		err = runDownload(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
+	case "share":
+		err = runShare(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
+	case "revoke-share":
+		err = runRevokeShare(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
 	case "status":
 		err = runStatus(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
 	case "web":
@@ -275,6 +279,96 @@ func runDownload(args []string, defaultCoord, defaultToken, defaultEmail, defaul
 	fmt.Printf("  Chunks Verified:%d\n", res.ChunkCount)
 	fmt.Printf("  Coordinator ID: %s\n", res.FileIDHash)
 	fmt.Printf("  Trace ID:       %s\n", res.TraceID)
+	return nil
+}
+
+func runShare(args []string, defaultCoord, defaultToken, defaultEmail, defaultPassword string, defaultQuiet bool) error {
+	fs := flag.NewFlagSet("share", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	ownerToken := fs.String("id", "", "owner zero-knowledge token (nexus1.<...>) (required)")
+	ttl := fs.Duration("ttl", 0, "optional share expiry duration (e.g. 24h; 0 = never expires)")
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	clientToken := fs.String("client-token", "", "JWT access token")
+	token := fs.String("token", "", "JWT access token")
+	email := fs.String("email", defaultEmail, "user email for login")
+	password := fs.String("password", defaultPassword, "user password for login")
+	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*ownerToken) == "" {
+		return fmt.Errorf("-id is required (usage: client share -id <nexus1.token> [-ttl 24h])")
+	}
+	if *ttl < 0 {
+		return fmt.Errorf("-ttl must be >= 0")
+	}
+	_ = newClientLogger(*quiet)
+
+	parsed, err := facade.ParseAnyShareToken(*ownerToken)
+	if err != nil {
+		return err
+	}
+	fileIDHash := nxcrypto.HashID(parsed.RawIDHex)
+
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	effectiveToken, err := resolveCLIAuthToken(ctx, *coordURL, firstNonEmpty(*clientToken, *token, defaultToken), *email, *password)
+	if err != nil {
+		return err
+	}
+
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second, facade.WithBearerToken(effectiveToken))
+	resp, err := coord.CreateShare(ctx, fileIDHash, int64(ttl.Seconds()))
+	if err != nil {
+		return err
+	}
+	delegated, err := facade.FormatDelegatedShareToken(resp.ShareID, resp.ShareSecret, *ownerToken)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("NEXUS Zero-Knowledge Share Created")
+	fmt.Printf("  Share ID:       %s\n", resp.ShareID)
+	fmt.Printf("  Coordinator ID: %s\n", resp.FileIDHash)
+	if resp.ExpiresAt != nil {
+		fmt.Printf("  Expires At:     %s\n", resp.ExpiresAt.UTC().Format(time.RFC3339))
+	} else {
+		fmt.Println("  Expires At:     never")
+	}
+	fmt.Printf("  Share Token:    %s\n", delegated)
+	return nil
+}
+
+func runRevokeShare(args []string, defaultCoord, defaultToken, defaultEmail, defaultPassword string, defaultQuiet bool) error {
+	fs := flag.NewFlagSet("revoke-share", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	shareID := fs.String("share-id", "", "share ID to revoke (required)")
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	clientToken := fs.String("client-token", "", "JWT access token")
+	token := fs.String("token", "", "JWT access token")
+	email := fs.String("email", defaultEmail, "user email for login")
+	password := fs.String("password", defaultPassword, "user password for login")
+	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*shareID) == "" {
+		return fmt.Errorf("-share-id is required (usage: client revoke-share -share-id <id>)")
+	}
+	_ = newClientLogger(*quiet)
+
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	effectiveToken, err := resolveCLIAuthToken(ctx, *coordURL, firstNonEmpty(*clientToken, *token, defaultToken), *email, *password)
+	if err != nil {
+		return err
+	}
+
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second, facade.WithBearerToken(effectiveToken))
+	if err := coord.RevokeShare(ctx, strings.TrimSpace(*shareID)); err != nil {
+		return err
+	}
+	fmt.Printf("Revoked share %s\n", strings.TrimSpace(*shareID))
 	return nil
 }
 
@@ -467,10 +561,12 @@ Usage:
 Commands:
   register  -email <email> -password <password> [-coordinator URL]
   login     -email <email> -password <password> [-coordinator URL]
-  upload    -file <path> [-pad] [-chunk-size 262144] [-coordinator URL] [-token JWT | -email E -password P]
-  download  -id <shareToken> [-out <dir>] [-coordinator URL] [-token JWT | -email E -password P]
-  status    [-coordinator URL] [-token ADMIN_JWT | -email E -password P]
-  web       [-addr :8090] [-coordinator URL] [-vault PATH]
+  upload        -file <path> [-pad] [-chunk-size 262144] [-coordinator URL] [-token JWT | -email E -password P]
+  download      -id <shareToken> [-out <dir>] [-coordinator URL] [-token JWT | -email E -password P]
+  share         -id <nexus1.token> [-ttl 24h] [-coordinator URL] [-token JWT | -email E -password P]
+  revoke-share  -share-id <id> [-coordinator URL] [-token JWT | -email E -password P]
+  status        [-coordinator URL] [-token ADMIN_JWT | -email E -password P]
+  web           [-addr :8090] [-coordinator URL] [-vault PATH]
 
 Environment Variables:
   NEXUS_COORDINATOR    Default Coordinator URL (default: http://localhost:8080)

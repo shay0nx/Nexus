@@ -129,6 +129,16 @@ CREATE TABLE IF NOT EXISTS chunk_locations (
 	node_id TEXT NOT NULL REFERENCES nodes(node_id),
 	PRIMARY KEY (file_id_hash, chunk_index, node_id)
 );
+
+CREATE TABLE IF NOT EXISTS file_shares (
+	id           TEXT PRIMARY KEY,
+	file_id_hash TEXT NOT NULL REFERENCES files(file_id_hash) ON DELETE CASCADE,
+	created_by   TEXT NOT NULL REFERENCES users(id),
+	token_hash   TEXT NOT NULL,
+	expires_at   DATETIME,
+	revoked      INTEGER NOT NULL DEFAULT 0,
+	created_at   DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 `
 
 const schemaIndexesSQL = `
@@ -142,6 +152,8 @@ CREATE INDEX IF NOT EXISTS idx_chunk_locations_file ON chunk_locations(file_id_h
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_node ON chunk_locations(node_id);
 CREATE INDEX IF NOT EXISTS idx_chunk_locations_hash ON chunk_locations(chunk_hash);
 CREATE INDEX IF NOT EXISTS idx_nodes_status_free ON nodes(status, free_bytes DESC);
+CREATE INDEX IF NOT EXISTS idx_file_shares_owner ON file_shares(created_by);
+CREATE INDEX IF NOT EXISTS idx_file_shares_file ON file_shares(file_id_hash);
 `
 
 // Migrate applies the Coordinator SQLite schema idempotently, including upgrading

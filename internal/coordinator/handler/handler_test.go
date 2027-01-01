@@ -60,6 +60,27 @@ func (s *stubCoordinatorAPI) DeleteFile(_ context.Context, ownerID, _ string) er
 	}
 	return nil
 }
+func (s *stubCoordinatorAPI) CreateFileShare(_ context.Context, ownerID, _ string, _ time.Duration) (service.CreatedShareView, error) {
+	if s.lookupOwner != "" && ownerID != s.lookupOwner {
+		return service.CreatedShareView{}, model.ErrNotFound
+	}
+	return service.CreatedShareView{}, nil
+}
+func (s *stubCoordinatorAPI) ListFileShares(_ context.Context, ownerID, _ string) ([]model.FileShare, error) {
+	if s.lookupOwner != "" && ownerID != s.lookupOwner {
+		return nil, model.ErrNotFound
+	}
+	return nil, nil
+}
+func (s *stubCoordinatorAPI) RevokeFileShare(_ context.Context, ownerID, _ string) error {
+	if s.lookupOwner != "" && ownerID != s.lookupOwner {
+		return model.ErrNotFound
+	}
+	return nil
+}
+func (s *stubCoordinatorAPI) LookupSharedFile(_ context.Context, _, _ string) (service.FileView, error) {
+	return s.lookupView, s.lookupErr
+}
 func (s *stubCoordinatorAPI) Status(_ context.Context) (service.StatusView, error) {
 	return service.StatusView{}, nil
 }

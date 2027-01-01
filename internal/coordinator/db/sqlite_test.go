@@ -57,6 +57,8 @@ func TestMigrateCreatesExplicitIndexesAndWAL(t *testing.T) {
 		"idx_chunk_locations_hash",
 		"idx_files_created_at",
 		"idx_nodes_status_free",
+		"idx_file_shares_owner",
+		"idx_file_shares_file",
 	}
 	for _, idx := range wantIndexes {
 		if !found[idx] {

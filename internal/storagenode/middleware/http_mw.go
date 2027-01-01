@@ -160,7 +160,15 @@ func AuthMiddleware(tokens protocol.RoleTokens, jwtSecret []byte, exemptPaths ..
 					return
 				}
 				ctx = auth.ContextWithClaims(r.Context(), claims)
-				ctx = protocol.ContextWithRole(ctx, protocol.RoleClient)
+				switch claims.Role {
+				case protocol.RoleShare:
+					ctx = protocol.ContextWithRole(ctx, protocol.RoleShare)
+				case auth.RoleUser, auth.RoleAdmin:
+					ctx = protocol.ContextWithRole(ctx, protocol.RoleClient)
+				default:
+					writeJSONError(w, http.StatusForbidden, "forbidden: insufficient role permissions")
+					return
+				}
 			} else {
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 				return
@@ -182,7 +190,9 @@ func isStorageNodeRouteAllowed(method, path string, ctx context.Context) bool {
 		return protocol.HasAnyRole(ctx, protocol.RoleNode)
 	case strings.HasPrefix(path, "/chunks/"):
 		switch method {
-		case http.MethodPut, http.MethodGet, http.MethodHead:
+		case http.MethodGet, http.MethodHead:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode, protocol.RoleClient, protocol.RoleShare)
+		case http.MethodPut:
 			return protocol.HasAnyRole(ctx, protocol.RoleNode, protocol.RoleClient)
 		case http.MethodDelete:
 			return protocol.HasAnyRole(ctx, protocol.RoleNode)

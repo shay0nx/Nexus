@@ -12,6 +12,10 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +32,7 @@ import (
 	"nexus/internal/coordinator/state"
 	nxcrypto "nexus/internal/crypto"
 	"nexus/internal/observability"
+	"nexus/internal/protocol"
 )
 
 const (
@@ -78,6 +83,12 @@ type ChunkView struct {
 type FileView struct {
 	Record model.FileRecord
 	Chunks []ChunkView
+}
+
+// CreatedShareView pairs a persisted FileShare record with the one-time raw shareSecret.
+type CreatedShareView struct {
+	Share       model.FileShare
+	ShareSecret string
 }
 
 // NodeChunkDetail describes an opaque chunk stored on a Storage Node with ciphertext size.
@@ -453,6 +464,131 @@ func (s *CoordinatorService) LookupFile(ctx context.Context, ownerID, fileIDHash
 	if err != nil {
 		return FileView{}, err
 	}
+	return s.resolveFileView(ctx, locs)
+}
+
+// CreateFileShare verifies file ownership, mints a random shareId and shareSecret, stores only
+// SHA-256(shareSecret) in file_shares, and returns the one-time shareSecret.
+// Non-owners (including admin) receive model.ErrNotFound so file existence is never leaked.
+func (s *CoordinatorService) CreateFileShare(ctx context.Context, ownerID, fileIDHash string, ttl time.Duration) (CreatedShareView, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return CreatedShareView{}, fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
+	if !validHash(fileIDHash) {
+		return CreatedShareView{}, fmt.Errorf("%w: fileIdHash must be 64 lowercase hex characters", ErrInvalidInput)
+	}
+	if ttl < 0 {
+		return CreatedShareView{}, fmt.Errorf("%w: share ttl must be >= 0", ErrInvalidInput)
+	}
+
+	if _, err := s.repo.GetFileForOwner(ctx, fileIDHash, ownerID); err != nil {
+		return CreatedShareView{}, err
+	}
+
+	idBytes := make([]byte, 16)
+	if _, err := rand.Read(idBytes); err != nil {
+		return CreatedShareView{}, fmt.Errorf("service: generate share id: %w", err)
+	}
+	secretBytes := make([]byte, 32)
+	if _, err := rand.Read(secretBytes); err != nil {
+		return CreatedShareView{}, fmt.Errorf("service: generate share secret: %w", err)
+	}
+
+	shareID := hex.EncodeToString(idBytes)
+	shareSecret := base64.RawURLEncoding.EncodeToString(secretBytes)
+	now := s.now().UTC()
+	var expiresAt *time.Time
+	if ttl > 0 {
+		exp := now.Add(ttl)
+		expiresAt = &exp
+	}
+
+	share := model.FileShare{
+		ID:         shareID,
+		FileIDHash: fileIDHash,
+		CreatedBy:  ownerID,
+		TokenHash:  sha256HexBytes([]byte(shareSecret)),
+		ExpiresAt:  expiresAt,
+		Revoked:    false,
+		CreatedAt:  now,
+	}
+	if err := s.repo.CreateFileShare(ctx, share); err != nil {
+		return CreatedShareView{}, err
+	}
+
+	if s.logger != nil {
+		logCtx := observability.ContextWithFileID(ctx, fileIDHash)
+		s.logger.Info(logCtx, "file share created", "shareId", shareID, "ownerId", ownerID, "hasExpiry", expiresAt != nil)
+	}
+	return CreatedShareView{
+		Share:       share,
+		ShareSecret: shareSecret,
+	}, nil
+}
+
+// ListFileShares lists all share grants created by ownerID for fileIDHash.
+func (s *CoordinatorService) ListFileShares(ctx context.Context, ownerID, fileIDHash string) ([]model.FileShare, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
+	if !validHash(fileIDHash) {
+		return nil, fmt.Errorf("%w: fileIdHash must be 64 lowercase hex characters", ErrInvalidInput)
+	}
+	if _, err := s.repo.GetFileForOwner(ctx, fileIDHash, ownerID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListFileSharesByOwner(ctx, fileIDHash, ownerID)
+}
+
+// RevokeFileShare marks a share grant revoked if it belongs to ownerID, else model.ErrNotFound.
+func (s *CoordinatorService) RevokeFileShare(ctx context.Context, ownerID, shareID string) error {
+	ownerID = strings.TrimSpace(ownerID)
+	shareID = strings.TrimSpace(shareID)
+	if ownerID == "" {
+		return fmt.Errorf("%w: ownerId is required", ErrInvalidInput)
+	}
+	if shareID == "" {
+		return fmt.Errorf("%w: shareId is required", ErrInvalidInput)
+	}
+	return s.repo.RevokeFileShareForOwner(ctx, shareID, ownerID)
+}
+
+// LookupSharedFile validates (shareID, shareSecret) against SHA-256(shareSecret) in file_shares
+// using constant-time comparison, enforces revocation & expiry, and returns only that single file's
+// signed manifest and live chunk URLs. Returns model.ErrNotFound on any mismatch, revocation, or expiry.
+func (s *CoordinatorService) LookupSharedFile(ctx context.Context, shareID, shareSecret string) (FileView, error) {
+	shareID = strings.TrimSpace(shareID)
+	shareSecret = strings.TrimSpace(shareSecret)
+	if shareID == "" || shareSecret == "" {
+		return FileView{}, fmt.Errorf("%w: shareId and shareSecret are required", ErrInvalidInput)
+	}
+
+	share, err := s.repo.GetFileShare(ctx, shareID)
+	if err != nil {
+		return FileView{}, err
+	}
+	gotHash := sha256HexBytes([]byte(shareSecret))
+	if !protocol.ConstantTimeTokenEqual(gotHash, share.TokenHash) {
+		return FileView{}, model.ErrNotFound
+	}
+	if share.Revoked {
+		return FileView{}, model.ErrNotFound
+	}
+	if share.ExpiresAt != nil && !s.now().UTC().Before(*share.ExpiresAt) {
+		return FileView{}, model.ErrNotFound
+	}
+
+	locs, err := s.repo.GetFileLocations(ctx, share.FileIDHash)
+	if err != nil {
+		return FileView{}, err
+	}
+	return s.resolveFileView(ctx, locs)
+}
+
+func (s *CoordinatorService) resolveFileView(ctx context.Context, locs model.FileLocations) (FileView, error) {
+	fileIDHash := locs.File.FileIDHash
 
 	count, err := s.repo.IncrementAccessCount(ctx, fileIDHash)
 	if err != nil {
@@ -543,6 +679,11 @@ func (s *CoordinatorService) LookupFile(ctx context.Context, ownerID, fileIDHash
 		Record: locs.File,
 		Chunks: chunkViews,
 	}, nil
+}
+
+func sha256HexBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Status returns a cluster-wide snapshot of nodes, files, health states, replica counts, and cache stats.

@@ -15,6 +15,11 @@ const (
 	RoleClient = "client"
 	// RoleAdmin represents a Dashboard / Log Analytics operator (logs, node chunks, node inventory).
 	RoleAdmin = "admin"
+	// RoleShare represents a short-lived read-only Storage Node chunk fetch grant minted by Coordinator for a valid share token.
+	RoleShare = "share"
+
+	// HeaderShareToken carries the per-share secret on GET /shares/{shareId} (never the file decryption key).
+	HeaderShareToken = "X-Share-Token"
 )
 
 const (
