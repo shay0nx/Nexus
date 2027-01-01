@@ -22,6 +22,8 @@ type AppConfig struct {
 	HotThresholds    []int
 	HeartbeatTimeout time.Duration
 	MonitorInterval  time.Duration
+	GCInterval       time.Duration
+	GCGracePeriod    time.Duration
 	CacheTTL         time.Duration
 	NodeToken        string
 	RateLimitRPS     float64
@@ -39,6 +41,8 @@ func Defaults() AppConfig {
 		HotThresholds:    []int{5, 15, 30},
 		HeartbeatTimeout: 15 * time.Second,
 		MonitorInterval:  2 * time.Second,
+		GCInterval:       2 * time.Minute,
+		GCGracePeriod:    15 * time.Minute,
 		CacheTTL:         10 * time.Second,
 		RateLimitRPS:     500,
 		RateLimitBurst:   1000,

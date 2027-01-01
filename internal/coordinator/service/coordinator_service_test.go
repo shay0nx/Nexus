@@ -351,3 +351,77 @@ func TestHeartbeatUnknownAndRecovery(t *testing.T) {
 		t.Fatalf("expected n1 UP after recovery heartbeat, got %s", n.Status)
 	}
 }
+
+func TestFileSharesOwnerIsolationExpiryAndRevocation(t *testing.T) {
+	svc, _, _, now := newTestService(t, replication.FixedReplicationStrategy{})
+	ctx := context.Background()
+
+	_ = svc.RegisterNode(ctx, "n1", "http://node1:9001", 1000, 0)
+	_ = svc.RegisterNode(ctx, "n2", "http://node2:9002", 1000, 0)
+
+	fileHash := nxcrypto.HashID("share-test-file")
+	chunkHash := nxcrypto.HashID("share-test-chunk-0")
+	manifest := buildSignedManifestJSON(t, fileHash, []string{chunkHash})
+	if _, err := svc.CommitFile(ctx, "u1", fileHash, manifest, []CommittedChunk{
+		{Index: 0, Hash: chunkHash, NodeIDs: []string{"n1", "n2"}},
+	}); err != nil {
+		t.Fatalf("CommitFile: %v", err)
+	}
+
+	// Non-owner (u2, admin) must get ErrNotFound when creating or listing shares, and on LookupFile.
+	if _, err := svc.CreateFileShare(ctx, "u2", fileHash, time.Hour); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner CreateFileShare: expected ErrNotFound, got %v", err)
+	}
+	if _, err := svc.ListFileShares(ctx, "u2", fileHash); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner ListFileShares: expected ErrNotFound, got %v", err)
+	}
+	if _, err := svc.LookupFile(ctx, "u2", fileHash); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner LookupFile: expected ErrNotFound, got %v", err)
+	}
+
+	// Owner u1 creates a share with 1-hour TTL.
+	created, err := svc.CreateFileShare(ctx, "u1", fileHash, time.Hour)
+	if err != nil {
+		t.Fatalf("CreateFileShare: %v", err)
+	}
+	if created.Share.ID == "" || created.ShareSecret == "" {
+		t.Fatalf("expected non-empty shareId and shareSecret")
+	}
+
+	// Valid (shareId, shareSecret) resolves only this file.
+	view, err := svc.LookupSharedFile(ctx, created.Share.ID, created.ShareSecret)
+	if err != nil {
+		t.Fatalf("LookupSharedFile valid: %v", err)
+	}
+	if view.Record.FileIDHash != fileHash || len(view.Chunks) != 1 || len(view.Chunks[0].Nodes) != 2 {
+		t.Fatalf("unexpected shared file view: %+v", view)
+	}
+
+	// Wrong secret returns ErrNotFound.
+	if _, err := svc.LookupSharedFile(ctx, created.Share.ID, "wrong-secret"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("wrong secret: expected ErrNotFound, got %v", err)
+	}
+
+	// Non-owner cannot revoke u1's share.
+	if err := svc.RevokeFileShare(ctx, "u2", created.Share.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner RevokeFileShare: expected ErrNotFound, got %v", err)
+	}
+
+	// Owner revokes share -> LookupSharedFile must return ErrNotFound.
+	if err := svc.RevokeFileShare(ctx, "u1", created.Share.ID); err != nil {
+		t.Fatalf("RevokeFileShare: %v", err)
+	}
+	if _, err := svc.LookupSharedFile(ctx, created.Share.ID, created.ShareSecret); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("revoked share: expected ErrNotFound, got %v", err)
+	}
+
+	// Expiry enforcement: create a 10s share, advance clock past expiry -> ErrNotFound.
+	expiring, err := svc.CreateFileShare(ctx, "u1", fileHash, 10*time.Second)
+	if err != nil {
+		t.Fatalf("CreateFileShare expiring: %v", err)
+	}
+	*now = now.Add(15 * time.Second)
+	if _, err := svc.LookupSharedFile(ctx, expiring.Share.ID, expiring.ShareSecret); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expired share: expected ErrNotFound, got %v", err)
+	}
+}

@@ -192,6 +192,35 @@ if [[ "$code_bob_get" != "404" || "$code_admin_get" != "404" ]]; then
 fi
 echo "Strict Owner Isolation verified: bob->aliceFile=404, admin->aliceFile=404."
 
+# Zero-Knowledge Delegated Token Sharing check:
+# Alice mints a revocable nxs1 share token, Bob downloads & decrypts, then Alice revokes it.
+SHARE_CREATE_OUT="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ALICE_JWT" -quiet share -id "$SHARE_TOKEN" -ttl 1h)"
+DELEGATED_SHARE_ID="$(awk '/Share ID:/ {print $3}' <<<"$SHARE_CREATE_OUT")"
+DELEGATED_TOKEN="$(awk '/Share Token:/ {print $3}' <<<"$SHARE_CREATE_OUT")"
+if [[ -z "$DELEGATED_SHARE_ID" || -z "$DELEGATED_TOKEN" ]]; then
+  echo "ERROR: Failed to parse Share ID or delegated Share Token from client share output." >&2
+  exit 1
+fi
+mkdir -p "$WORK/downloads/bob-shared"
+"$WORK/bin/client" -coordinator "$COORD_URL" -token "$BOB_JWT" -quiet \
+  download -id "$DELEGATED_TOKEN" -out "$WORK/downloads/bob-shared" >/dev/null
+if ! cmp -s "$SAMPLE_FILE" "$WORK/downloads/bob-shared/confidential-architecture-spec.bin"; then
+  echo "ERROR: Bob's shared download does not match Alice's original file!" >&2
+  exit 1
+fi
+"$WORK/bin/client" -coordinator "$COORD_URL" -token "$ALICE_JWT" -quiet \
+  revoke-share -share-id "$DELEGATED_SHARE_ID" >/dev/null
+set +e
+"$WORK/bin/client" -coordinator "$COORD_URL" -token "$BOB_JWT" -quiet \
+  download -id "$DELEGATED_TOKEN" -out "$WORK/downloads/bob-revoked" >/dev/null 2>&1
+REVOKED_RC=$?
+set -e
+if [[ "$REVOKED_RC" -eq 0 ]]; then
+  echo "ERROR: Bob unexpectedly downloaded a revoked share!" >&2
+  exit 1
+fi
+echo "Zero-Knowledge Token Sharing verified: Bob decrypted nxs1 share, then revoked share was rejected."
+
 echo ""
 STATUS_POST_UPLOAD="$("$WORK/bin/client" -coordinator "$COORD_URL" -token "$ADMIN_JWT" -quiet status)"
 echo "$STATUS_POST_UPLOAD"

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -172,12 +173,29 @@ func (h *Handler) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecureRequest(r),
 	})
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	if h.google == nil || !h.google.Enabled() {
 		writeAuthJSON(w, http.StatusServiceUnavailable, protocol.ErrorResponse{Error: "Google OAuth is not configured"})
+		return
+	}
+	if errParam := strings.TrimSpace(r.URL.Query().Get("error")); errParam != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     CookieOAuthState,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   isSecureRequest(r),
+		})
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+		w.Header().Set("Pragma", "no-cache")
+		http.Redirect(w, r, "/?oauth_error="+url.QueryEscape(errParam), http.StatusFound)
 		return
 	}
 	stateCookie, err := r.Cookie(CookieOAuthState)
@@ -213,6 +231,7 @@ func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		Secure:   isSecureRequest(r),
 	})
 	setAuthCookies(w, r, pair, h.svc.accessTTL, h.svc.refreshTTL)
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 

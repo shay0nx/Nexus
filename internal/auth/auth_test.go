@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,5 +99,45 @@ func TestAuthLifecycleAndPrivilegeEscalationPrevention(t *testing.T) {
 	adminUser, _, err := svc.Login(context.Background(), "admin@example.com", "adminpassword123")
 	if err != nil || adminUser.Role != RoleAdmin {
 		t.Fatalf("admin Login: user=%+v err=%v", adminUser, err)
+	}
+}
+
+func TestGoogleOAuthRedirectAndCancelHandling(t *testing.T) {
+	t.Setenv(EnvGoogleClientID, "test-google-client-id")
+	t.Setenv(EnvGoogleClientSecret, "test-google-client-secret")
+	t.Setenv(EnvGoogleRedirectURL, "http://localhost:8080/auth/google/callback")
+
+	secret := []byte("test-jwt-secret-32-bytes-minimum!!")
+	googleProv := NewGoogleOAuthProviderFromEnv(secret)
+	if !googleProv.Enabled() {
+		t.Fatalf("expected GoogleOAuthProvider to be enabled when env vars are set")
+	}
+
+	h := NewHandler(nil, googleProv, nil)
+	mux := http.NewServeMux()
+	h.Register(mux, nil)
+
+	// 1. GET /auth/google/login returns 302 to accounts.google.com with Cache-Control: no-store.
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, "/auth/google/login", nil))
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("GET /auth/google/login: expected 302, got %d", loginRec.Code)
+	}
+	loc := loginRec.Header().Get("Location")
+	if !strings.HasPrefix(loc, "https://accounts.google.com/") {
+		t.Fatalf("expected redirect to accounts.google.com, got %q", loc)
+	}
+	if !strings.Contains(loginRec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected Cache-Control: no-store on /auth/google/login, got %q", loginRec.Header().Get("Cache-Control"))
+	}
+
+	// 2. Cancelled OAuth callback (?error=access_denied) redirects cleanly to /?oauth_error=access_denied.
+	cancelRec := httptest.NewRecorder()
+	mux.ServeHTTP(cancelRec, httptest.NewRequest(http.MethodGet, "/auth/google/callback?error=access_denied", nil))
+	if cancelRec.Code != http.StatusFound {
+		t.Fatalf("GET /auth/google/callback?error=access_denied: expected 302, got %d", cancelRec.Code)
+	}
+	if got := cancelRec.Header().Get("Location"); got != "/?oauth_error=access_denied" {
+		t.Fatalf("expected redirect to /?oauth_error=access_denied, got %q", got)
 	}
 }

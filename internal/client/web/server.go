@@ -106,11 +106,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/download/{id}", s.handleDownloadByID)
 	mux.HandleFunc("GET /api/download-token", s.handleDownloadByToken)
 
-	// Admin telemetry proxy routes (forward caller's JWT; Coordinator enforces RequireRole("admin")).
+	// Admin telemetry & maintenance proxy routes (forward caller's JWT; Coordinator enforces RequireRole("admin")).
 	mux.HandleFunc("GET /api/cluster/status", s.handleProxyStatus)
 	mux.HandleFunc("GET /api/cluster/nodes/{id}/chunks", s.handleProxyNodeChunks)
 	mux.HandleFunc("GET /api/cluster/logs", s.handleProxyLogs)
 	mux.HandleFunc("GET /api/cluster/dashboard", s.handleProxyDashboard)
+	mux.HandleFunc("POST /api/cluster/gc", s.handleProxyGC)
 	return mux
 }
 
@@ -148,7 +149,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
 }
@@ -282,6 +285,8 @@ func (s *Server) handleProxyAuthRedirect(w http.ResponseWriter, r *http.Request)
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
 }
@@ -725,6 +730,10 @@ func (s *Server) handleProxyLogs(w http.ResponseWriter, r *http.Request) {
 	s.proxyCoordinatorJSON(w, r, target)
 }
 
+func (s *Server) handleProxyGC(w http.ResponseWriter, r *http.Request) {
+	s.proxyCoordinatorMethodJSON(w, r, http.MethodPost, s.cfg.CoordinatorURL+protocol.PathAPIGC)
+}
+
 // handleProxyDashboard embeds the Coordinator's read-only /dashboard HTML view and rewrites
 // its data-*-url attributes so polling routes through the local Client Web UI proxy.
 func (s *Server) handleProxyDashboard(w http.ResponseWriter, r *http.Request) {
@@ -765,7 +774,11 @@ func (s *Server) handleProxyDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) proxyCoordinatorJSON(w http.ResponseWriter, r *http.Request, targetURL string) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	s.proxyCoordinatorMethodJSON(w, r, http.MethodGet, targetURL)
+}
+
+func (s *Server) proxyCoordinatorMethodJSON(w http.ResponseWriter, r *http.Request, method, targetURL string) {
+	req, err := http.NewRequestWithContext(r.Context(), method, targetURL, nil)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -24,6 +24,7 @@ import (
 type NodeRepository interface {
 	UpsertNode(ctx context.Context, n model.Node) error
 	UpdateHeartbeat(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int, at time.Time) error
+	UpdateNodeCapacity(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int) error
 	SetNodeStatus(ctx context.Context, nodeID string, s model.NodeStatus) error
 	GetNode(ctx context.Context, id string) (model.Node, error)
 	ListNodes(ctx context.Context) ([]model.Node, error)
@@ -119,6 +120,22 @@ WHERE node_id = ?`
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("repository: rows affected heartbeat %s: %w", nodeID, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: node %s: %w", nodeID, model.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) UpdateNodeCapacity(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int) error {
+	const q = `UPDATE nodes SET free_bytes = ?, chunk_count = ? WHERE node_id = ?`
+	res, err := r.db.ExecContext(ctx, q, int64(freeBytes), chunkCount, nodeID)
+	if err != nil {
+		return fmt.Errorf("repository: update node capacity %s: %w", nodeID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected update node capacity %s: %w", nodeID, err)
 	}
 	if affected == 0 {
 		return fmt.Errorf("repository: node %s: %w", nodeID, model.ErrNotFound)

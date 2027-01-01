@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sha256Hex(b []byte) string {
@@ -151,4 +152,64 @@ func TestDiskChunkStore(t *testing.T) {
 			t.Fatalf("expected FreeBytes > 0 on linux, got 0")
 		}
 	})
+}
+
+func TestDiskChunkStoreSweepOrphans(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewDiskChunkStore(dir)
+	if err != nil {
+		t.Fatalf("NewDiskChunkStore: %v", err)
+	}
+	ctx := context.Background()
+
+	activeData := []byte("active-chunk-payload")
+	activeHash := sha256Hex(activeData)
+	oldOrphanData := []byte("old-orphan-payload-1234567890")
+	oldOrphanHash := sha256Hex(oldOrphanData)
+	youngOrphanData := []byte("young-inflight-upload-chunk")
+	youngOrphanHash := sha256Hex(youngOrphanData)
+
+	for _, item := range []struct {
+		h string
+		b []byte
+	}{
+		{activeHash, activeData},
+		{oldOrphanHash, oldOrphanData},
+		{youngOrphanHash, youngOrphanData},
+	} {
+		if _, err := st.Put(ctx, item.h, bytes.NewReader(item.b)); err != nil {
+			t.Fatalf("Put %s: %v", item.h, err)
+		}
+	}
+
+	// Age activeHash and oldOrphanHash past the 10-minute grace window; keep youngOrphanHash fresh.
+	oldTime := time.Now().Add(-20 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, activeHash), oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes active: %v", err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, oldOrphanHash), oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes oldOrphan: %v", err)
+	}
+
+	activeSet := map[string]struct{}{activeHash: {}}
+	res, err := st.SweepOrphans(ctx, activeSet, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("SweepOrphans: %v", err)
+	}
+	if res.DeletedChunks != 1 || res.ReclaimedBytes != int64(len(oldOrphanData)) {
+		t.Fatalf("unexpected sweep result: got %+v, want DeletedChunks=1 ReclaimedBytes=%d", res, len(oldOrphanData))
+	}
+
+	if ok, _ := st.Has(ctx, activeHash); !ok {
+		t.Fatalf("active chunk was unexpectedly deleted")
+	}
+	if ok, _ := st.Has(ctx, youngOrphanHash); !ok {
+		t.Fatalf("young in-flight chunk was unexpectedly deleted before grace period")
+	}
+	if ok, _ := st.Has(ctx, oldOrphanHash); ok {
+		t.Fatalf("old orphan chunk was not deleted")
+	}
+	if cnt, err := st.Count(); err != nil || cnt != 2 {
+		t.Fatalf("expected Count=2 after sweep, got %d (err=%v)", cnt, err)
+	}
 }

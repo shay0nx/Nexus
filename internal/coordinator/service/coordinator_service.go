@@ -40,6 +40,8 @@ const (
 	defaultMaxReplicas      = 4
 	defaultHeartbeatTimeout = 15 * time.Second
 	defaultMonitorInterval  = 2 * time.Second
+	defaultGCInterval       = 2 * time.Minute
+	defaultGCGracePeriod    = 15 * time.Minute
 	maxAllocateChunks       = 100_000
 )
 
@@ -56,6 +58,16 @@ type Config struct {
 	MaxReplicas      int
 	HeartbeatTimeout time.Duration
 	MonitorInterval  time.Duration
+	GCInterval       time.Duration
+	GCGracePeriod    time.Duration
+}
+
+// GCSummaryView aggregates the results of a cluster-wide orphan chunk garbage collection sweep.
+type GCSummaryView struct {
+	NodesSwept     int
+	DeletedChunks  int
+	ReclaimedBytes int64
+	GracePeriod    time.Duration
 }
 
 // Placement is the per-chunk target node assignment returned by AllocateUpload.
@@ -145,6 +157,7 @@ type CoordinatorService struct {
 	cfg       Config
 	now       func() time.Time
 	repairing sync.Map // fileIDHash -> struct{}: in-flight repair guard
+	gcMu      sync.Mutex
 }
 
 var _ replication.Healer = (*CoordinatorService)(nil)
@@ -173,6 +186,12 @@ func New(
 	}
 	if cfg.MonitorInterval <= 0 {
 		cfg.MonitorInterval = defaultMonitorInterval
+	}
+	if cfg.GCInterval <= 0 {
+		cfg.GCInterval = defaultGCInterval
+	}
+	if cfg.GCGracePeriod <= 0 {
+		cfg.GCGracePeriod = defaultGCGracePeriod
 	}
 	if strategy == nil {
 		strategy = replication.NewAdaptivePopularityStrategy()
@@ -841,6 +860,102 @@ func (s *CoordinatorService) RunMonitor(ctx context.Context) {
 			s.monitorTick(tickCtx)
 		}
 	}
+}
+
+// RunGC periodically sweeps unreferenced orphan chunks older than GCGracePeriod across all live Storage Nodes.
+// Blocks until ctx is canceled.
+func (s *CoordinatorService) RunGC(ctx context.Context) {
+	ticker := time.NewTicker(s.cfg.GCInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			gcCtx := observability.ContextWithTraceID(ctx, observability.NewTraceID())
+			if _, err := s.SweepOrphanChunks(gcCtx); err != nil && s.logger != nil {
+				s.logger.Warn(gcCtx, "periodic orphan chunk gc failed", "error", err.Error())
+			}
+		}
+	}
+}
+
+// SweepOrphanChunks queries SQLite for each live Storage Node's referenced chunk hashes and instructs
+// the node to remove any unreferenced chunk files older than GCGracePeriod, updating capacity metrics.
+func (s *CoordinatorService) SweepOrphanChunks(ctx context.Context) (GCSummaryView, error) {
+	s.gcMu.Lock()
+	defer s.gcMu.Unlock()
+
+	summary := GCSummaryView{GracePeriod: s.cfg.GCGracePeriod}
+	gcClient, ok := s.nodes.(NodeGCClient)
+	if !ok {
+		return summary, nil
+	}
+
+	nodes, err := s.repo.ListNodes(ctx)
+	if err != nil {
+		return summary, err
+	}
+
+	for _, n := range nodes {
+		if err := ctx.Err(); err != nil {
+			return summary, err
+		}
+		if !s.isLive(n) {
+			continue
+		}
+
+		// Query authoritative active chunk references for this node from SQLite (WAL mode).
+		// Safety invariant: never sweep a node if its active chunk list could not be read.
+		nodeChunks, err := s.repo.ChunksOnNode(ctx, n.ID)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn(ctx, "gc skipped node: failed to load active chunks", "nodeId", n.ID, "error", err.Error())
+			}
+			continue
+		}
+
+		seen := make(map[string]struct{}, len(nodeChunks))
+		activeHashes := make([]string, 0, len(nodeChunks))
+		for _, ch := range nodeChunks {
+			if _, dup := seen[ch.ChunkHash]; !dup {
+				seen[ch.ChunkHash] = struct{}{}
+				activeHashes = append(activeHashes, ch.ChunkHash)
+			}
+		}
+
+		resp, err := gcClient.SweepGC(ctx, n.Address, activeHashes, s.cfg.GCGracePeriod)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn(ctx, "gc sweep failed on storage node", "nodeId", n.ID, "address", n.Address, "error", err.Error())
+			}
+			continue
+		}
+
+		if err := s.repo.UpdateNodeCapacity(ctx, n.ID, resp.FreeBytes, resp.ChunkCount); err != nil && s.logger != nil {
+			s.logger.Warn(ctx, "gc failed to update node capacity metrics", "nodeId", n.ID, "error", err.Error())
+		}
+
+		summary.NodesSwept++
+		summary.DeletedChunks += resp.DeletedChunks
+		summary.ReclaimedBytes += resp.ReclaimedBytes
+	}
+
+	if s.logger != nil {
+		args := []any{
+			"nodesSwept", summary.NodesSwept,
+			"deletedChunks", summary.DeletedChunks,
+			"reclaimedBytes", summary.ReclaimedBytes,
+			"graceSeconds", int64(summary.GracePeriod.Seconds()),
+		}
+		if summary.DeletedChunks > 0 {
+			s.logger.Info(ctx, "orphan chunk gc sweep completed", args...)
+		} else {
+			s.logger.Debug(ctx, "orphan chunk gc sweep completed", args...)
+		}
+	}
+	return summary, nil
 }
 
 func (s *CoordinatorService) monitorTick(ctx context.Context) {

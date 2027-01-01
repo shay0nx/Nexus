@@ -53,3 +53,18 @@ type HealthResponse struct {
 type ErrorResponse struct {
 	Error string `json:"error"`
 }
+
+// GCSweepRequest instructs a Storage Node to delete local chunk files not present in
+// ActiveHashes whose disk modification time is older than MinAgeSeconds.
+type GCSweepRequest struct {
+	ActiveHashes  []string `json:"activeHashes"`
+	MinAgeSeconds int64    `json:"minAgeSeconds"`
+}
+
+// GCSweepResponse reports orphan chunks deleted and updated node capacity metrics.
+type GCSweepResponse struct {
+	DeletedChunks  int    `json:"deletedChunks"`
+	ReclaimedBytes int64  `json:"reclaimedBytes"`
+	ChunkCount     int    `json:"chunkCount"`
+	FreeBytes      uint64 `json:"freeBytes"`
+}

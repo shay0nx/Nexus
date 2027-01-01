@@ -27,6 +27,7 @@ const (
 	defaultMaxChunkBytes     int64 = 8 << 20 // 8 MiB (accommodates 5 MiB PURBS bucket + AEAD overhead)
 	defaultClientTimeout           = 30 * time.Second
 	maxReplicateRequestBytes int64 = 64 << 10 // 64 KiB
+	maxGCRequestBytes        int64 = 16 << 20 // 16 MiB (accommodates large active chunk sets)
 )
 
 // Config configures Storage Node HTTP handler behavior.
@@ -67,6 +68,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /chunks/{hash}", h.handleGetChunk)
 	mux.HandleFunc("DELETE /chunks/{hash}", h.handleDeleteChunk)
 	mux.HandleFunc("POST /replicate", h.handleReplicate)
+	mux.HandleFunc("POST /gc", h.handleGC)
 	mux.HandleFunc("GET /health", h.handleHealth)
 }
 
@@ -241,6 +243,70 @@ func (h *Handler) handleReplicate(w http.ResponseWriter, r *http.Request) {
 		Status:    "replicated",
 		ChunkHash: req.ChunkHash,
 		Bytes:     n,
+	})
+}
+
+func (h *Handler) handleGC(w http.ResponseWriter, r *http.Request) {
+	gcStore, ok := h.store.(store.ChunkGarbageCollector)
+	if !ok {
+		writeJSON(w, http.StatusNotImplemented, protocol.ErrorResponse{Error: "store does not support garbage collection"})
+		return
+	}
+
+	limited := http.MaxBytesReader(w, r.Body, maxGCRequestBytes)
+	defer limited.Close()
+
+	var req protocol.GCSweepRequest
+	if err := json.NewDecoder(limited).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "invalid JSON request body"})
+		return
+	}
+	if req.MinAgeSeconds < 0 {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "minAgeSeconds must be >= 0"})
+		return
+	}
+
+	activeSet := make(map[string]struct{}, len(req.ActiveHashes))
+	for _, hash := range req.ActiveHashes {
+		if !store.ValidHash(hash) {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "invalid chunk hash in activeHashes"})
+			return
+		}
+		activeSet[hash] = struct{}{}
+	}
+
+	res, err := gcStore.SweepOrphans(r.Context(), activeSet, time.Duration(req.MinAgeSeconds)*time.Second)
+	if err != nil {
+		if h.logger != nil {
+			h.logger.Error(r.Context(), "gc sweep failed", "error", err.Error())
+		}
+		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "gc sweep failed"})
+		return
+	}
+
+	count, err := h.store.Count()
+	if err != nil && h.logger != nil {
+		h.logger.Warn(r.Context(), "failed to count chunks after gc", "error", err.Error())
+	}
+	freeBytes, err := h.store.FreeBytes()
+	if err != nil && h.logger != nil {
+		h.logger.Warn(r.Context(), "failed to read free disk space after gc", "error", err.Error())
+	}
+
+	if res.DeletedChunks > 0 && h.logger != nil {
+		h.logger.Info(r.Context(), "gc sweep completed",
+			"deletedChunks", res.DeletedChunks,
+			"reclaimedBytes", res.ReclaimedBytes,
+			"chunkCount", count,
+			"freeBytes", freeBytes,
+		)
+	}
+
+	writeJSON(w, http.StatusOK, protocol.GCSweepResponse{
+		DeletedChunks:  res.DeletedChunks,
+		ReclaimedBytes: res.ReclaimedBytes,
+		ChunkCount:     count,
+		FreeBytes:      freeBytes,
 	})
 }
 

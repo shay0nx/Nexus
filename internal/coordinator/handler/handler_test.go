@@ -81,6 +81,9 @@ func (s *stubCoordinatorAPI) RevokeFileShare(_ context.Context, ownerID, _ strin
 func (s *stubCoordinatorAPI) LookupSharedFile(_ context.Context, _, _ string) (service.FileView, error) {
 	return s.lookupView, s.lookupErr
 }
+func (s *stubCoordinatorAPI) SweepOrphanChunks(_ context.Context) (service.GCSummaryView, error) {
+	return service.GCSummaryView{}, nil
+}
 func (s *stubCoordinatorAPI) Status(_ context.Context) (service.StatusView, error) {
 	return service.StatusView{}, nil
 }

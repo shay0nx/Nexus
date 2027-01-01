@@ -49,6 +49,7 @@ type CoordinatorAPI interface {
 	ListFileShares(ctx context.Context, ownerID, fileIDHash string) ([]model.FileShare, error)
 	RevokeFileShare(ctx context.Context, ownerID, shareID string) error
 	LookupSharedFile(ctx context.Context, shareID, shareSecret string) (service.FileView, error)
+	SweepOrphanChunks(ctx context.Context) (service.GCSummaryView, error)
 	Status(ctx context.Context) (service.StatusView, error)
 	NodeChunks(ctx context.Context, nodeID string) (service.NodeChunksView, error)
 }
@@ -151,6 +152,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/nodes/{id}/chunks", adminOnly(http.HandlerFunc(h.handleNodeChunks)))
 	mux.Handle("GET /api/logs", adminOnly(http.HandlerFunc(h.handleLogs)))
 	mux.Handle("GET /api/health", adminOnly(http.HandlerFunc(h.handleAPIHealth)))
+	mux.Handle("POST /api/gc", adminOnly(http.HandlerFunc(h.handleGC)))
 	mux.Handle("GET /status", adminOnly(http.HandlerFunc(h.handleStatus)))
 	mux.Handle("GET /dashboard", adminOnly(http.HandlerFunc(h.handleDashboard)))
 
@@ -636,6 +638,20 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 		Limit:      limit,
 	})
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleGC(w http.ResponseWriter, r *http.Request) {
+	summary, err := h.api.SweepOrphanChunks(r.Context())
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.CoordinatorGCResponse{
+		NodesSwept:     summary.NodesSwept,
+		DeletedChunks:  summary.DeletedChunks,
+		ReclaimedBytes: summary.ReclaimedBytes,
+		GraceSeconds:   int64(summary.GracePeriod.Seconds()),
+	})
 }
 
 func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
