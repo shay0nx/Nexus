@@ -77,6 +77,48 @@ func (p *CachingMetadataProxy) GetFileLocations(ctx context.Context, fileIDHash 
 	return cloneFileLocations(locs), nil
 }
 
+// GetFileLocationsForOwner enforces strict owner isolation on both cache hits and misses,
+// returning model.ErrNotFound whenever the cached or persisted file belongs to another user.
+func (p *CachingMetadataProxy) GetFileLocationsForOwner(ctx context.Context, fileIDHash, ownerID string) (model.FileLocations, error) {
+	now := p.now()
+
+	p.mu.RLock()
+	entry, ok := p.entries[fileIDHash]
+	p.mu.RUnlock()
+
+	if ok && now.Before(entry.expires) {
+		if entry.val.File.OwnerID != ownerID {
+			return model.FileLocations{}, model.ErrNotFound
+		}
+		p.hits.Add(1)
+		return cloneFileLocations(entry.val), nil
+	}
+
+	p.misses.Add(1)
+	locs, err := p.MetadataRepository.GetFileLocationsForOwner(ctx, fileIDHash, ownerID)
+	if err != nil {
+		return model.FileLocations{}, err
+	}
+
+	p.mu.Lock()
+	p.entries[fileIDHash] = cacheEntry{
+		val:     cloneFileLocations(locs),
+		expires: p.now().Add(p.ttl),
+	}
+	p.mu.Unlock()
+
+	return cloneFileLocations(locs), nil
+}
+
+// DeleteFileForOwner delegates to inner and invalidates the cached entry on success.
+func (p *CachingMetadataProxy) DeleteFileForOwner(ctx context.Context, fileIDHash, ownerID string) error {
+	if err := p.MetadataRepository.DeleteFileForOwner(ctx, fileIDHash, ownerID); err != nil {
+		return err
+	}
+	p.invalidateOne(fileIDHash)
+	return nil
+}
+
 // SaveFile delegates to inner and invalidates the cached entry for f.FileIDHash on success.
 func (p *CachingMetadataProxy) SaveFile(ctx context.Context, f model.FileRecord, locs []model.ChunkLocation) error {
 	if err := p.MetadataRepository.SaveFile(ctx, f, locs); err != nil {

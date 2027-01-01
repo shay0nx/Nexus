@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/client/vault"
 	"nexus/internal/coordinator/db"
 	"nexus/internal/coordinator/events"
@@ -30,7 +31,10 @@ import (
 )
 
 func TestClientWebUIEndToEnd(t *testing.T) {
-	token := "web-test-token"
+	nodeToken := "web-node-token"
+	jwtSecret := []byte("web-ui-test-jwt-secret-32-bytes!!")
+	roleTokens := protocol.NewRoleTokens(nodeToken, "", "")
+
 	logStore := observability.NewLogStore(100)
 	coordLogger := observability.NewLoggerWithStore(io.Discard, "coordinator", slog.LevelDebug, logStore)
 
@@ -40,11 +44,16 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
+	authSvc := auth.NewService(auth.NewSQLiteRepository(conn), auth.ServiceConfig{JWTSecret: jwtSecret})
+	if _, err := authSvc.BootstrapAdmin(context.Background(), "admin@web.local", "AdminPass123!"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+
 	baseRepo := repository.NewSQLiteMetadataRepository(conn)
 	repo := repository.NewCachingMetadataProxy(baseRepo, 10*time.Second)
 	bus := events.NewEventBus()
 	strat := replication.NewAdaptivePopularityStrategy(5, 15)
-	nc := service.NewHTTPNodeClient(token, 5*time.Second)
+	nc := service.NewHTTPNodeClient(nodeToken, 5*time.Second)
 	svc := service.New(repo, strat, bus, nc, coordLogger, service.Config{
 		MinReplicas:      2,
 		MaxReplicas:      2,
@@ -52,12 +61,15 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		MonitorInterval:  5 * time.Second,
 	})
 
+	reqAuth := coordmw.RequireAuth(authSvc)
+	reqNode := coordmw.RequireNodeToken(nodeToken)
 	coordMux := http.NewServeMux()
-	coordhandler.New(svc, coordLogger, coordhandler.WithLogStore(logStore)).Register(coordMux)
+	auth.NewHandler(authSvc, nil, coordLogger).Register(coordMux, reqAuth)
+	coordhandler.New(svc, coordLogger, coordhandler.WithLogStore(logStore), coordhandler.WithAuth(reqAuth, reqNode)).Register(coordMux)
 	coordSrv := httptest.NewServer(coordmw.Chain(coordMux, coordmw.LoggingMiddleware(coordLogger)))
 	t.Cleanup(coordSrv.Close)
 
-	// Start 2 in-process Storage Nodes.
+	// Start 2 in-process Storage Nodes accepting node token + user JWTs.
 	for i := 1; i <= 2; i++ {
 		dir := t.TempDir()
 		ds, err := store.NewDiskChunkStore(dir)
@@ -66,8 +78,8 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		}
 		nodeID := "node-900" + string(rune('0'+i))
 		nodeMux := http.NewServeMux()
-		nodehandler.New(ds, nil, nodehandler.Config{NodeID: nodeID, ClusterToken: token}).Register(nodeMux)
-		ns := httptest.NewServer(nodemw.Chain(nodeMux, nodemw.AuthTokenMiddleware(token, "/health")))
+		nodehandler.New(ds, nil, nodehandler.Config{NodeID: nodeID, ClusterToken: nodeToken}).Register(nodeMux)
+		ns := httptest.NewServer(nodemw.Chain(nodeMux, nodemw.AuthMiddleware(roleTokens, jwtSecret, "/health")))
 		t.Cleanup(ns.Close)
 
 		if err := svc.RegisterNode(context.Background(), nodeID, ns.URL, 10<<30, 0); err != nil {
@@ -82,24 +94,44 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 
 	webSrv := NewServer(Config{
 		CoordinatorURL: coordSrv.URL,
-		NodeToken:      token,
 		ChunkSize:      1024,
 	}, nil, vaultStore, nil)
 	h := webSrv.Handler()
 
-	// 1. GET / renders 4-tab zero-build UI.
+	// 1. GET / renders Login/Register view + 4-tab zero-build UI.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /: expected 200, got %d", rec.Code)
 	}
-	for _, marker := range []string{"Upload &amp; Live Security Pipeline", "My Files (Local Vault)", "Node Review Dashboard", "Log Analytics"} {
+	for _, marker := range []string{"NEXUS Zero-Knowledge Sign In", "Upload &amp; Live Security Pipeline", "My Files (Local Vault)", "Node Review Dashboard", "Log Analytics"} {
 		if !strings.Contains(rec.Body.String(), marker) {
-			t.Errorf("GET / HTML missing tab marker %q", marker)
+			t.Errorf("GET / HTML missing marker %q", marker)
 		}
 	}
 
-	// 2. POST /api/upload streams all 9 SSE stages + complete event.
+	// Register user Alice & login Admin via the Client Web UI auth proxy.
+	aliceRegRec := httptest.NewRecorder()
+	h.ServeHTTP(aliceRegRec, httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewBufferString(`{"email":"alice@web.local","password":"AlicePassword123!"}`)))
+	if aliceRegRec.Code != http.StatusCreated {
+		t.Fatalf("POST /auth/register: expected 201, got %d (%s)", aliceRegRec.Code, aliceRegRec.Body.String())
+	}
+	var aliceAuth struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.NewDecoder(aliceRegRec.Body).Decode(&aliceAuth)
+
+	adminLoginRec := httptest.NewRecorder()
+	h.ServeHTTP(adminLoginRec, httptest.NewRequest(http.MethodPost, "/auth/login", bytes.NewBufferString(`{"email":"admin@web.local","password":"AdminPass123!"}`)))
+	if adminLoginRec.Code != http.StatusOK {
+		t.Fatalf("POST /auth/login admin: expected 200, got %d (%s)", adminLoginRec.Code, adminLoginRec.Body.String())
+	}
+	var adminAuth struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.NewDecoder(adminLoginRec.Body).Decode(&adminAuth)
+
+	// 2. POST /api/upload as Alice streams all 9 SSE stages + complete event.
 	originalData := bytes.Repeat([]byte("ZERO-KNOWLEDGE-WEB-PAYLOAD-"), 60)
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -114,6 +146,7 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 
 	upReq := httptest.NewRequest(http.MethodPost, "/api/upload", &body)
 	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
 	upRec := httptest.NewRecorder()
 	h.ServeHTTP(upRec, upReq)
 
@@ -134,9 +167,11 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. GET /api/files returns local vault entry with DisplayName.
+	// 3. GET /api/files returns Alice's local vault entry; Admin sees 0 files (strict owner isolation).
+	filesReq := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	filesReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
 	filesRec := httptest.NewRecorder()
-	h.ServeHTTP(filesRec, httptest.NewRequest(http.MethodGet, "/api/files", nil))
+	h.ServeHTTP(filesRec, filesReq)
 	if filesRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/files: expected 200, got %d", filesRec.Code)
 	}
@@ -150,9 +185,23 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected vault files: %+v", filesResp.Files)
 	}
 
-	// 4. GET /api/download/{id} verifies & streams decrypted original bytes.
+	adminFilesReq := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	adminFilesReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
+	adminFilesRec := httptest.NewRecorder()
+	h.ServeHTTP(adminFilesRec, adminFilesReq)
+	var adminFilesResp struct {
+		Files []vault.Entry `json:"files"`
+	}
+	_ = json.NewDecoder(adminFilesRec.Body).Decode(&adminFilesResp)
+	if len(adminFilesResp.Files) != 0 {
+		t.Fatalf("owner isolation violated: admin saw %d of alice's vault files", len(adminFilesResp.Files))
+	}
+
+	// 4. GET /api/download/{id} verifies & streams decrypted original bytes to Alice; returns 404 to Admin.
+	dlReq := httptest.NewRequest(http.MethodGet, "/api/download/"+filesResp.Files[0].ID, nil)
+	dlReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
 	dlRec := httptest.NewRecorder()
-	h.ServeHTTP(dlRec, httptest.NewRequest(http.MethodGet, "/api/download/"+filesResp.Files[0].ID, nil))
+	h.ServeHTTP(dlRec, dlReq)
 	if dlRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/download/{id}: expected 200, got %d (%s)", dlRec.Code, dlRec.Body.String())
 	}
@@ -160,9 +209,27 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		t.Fatalf("downloaded bytes mismatch: got %d B, want %d B", dlRec.Body.Len(), len(originalData))
 	}
 
-	// 5. Proxy /api/cluster/status preserves zero-knowledge (no plaintext filename) and includes storedChunks.
+	adminDLReq := httptest.NewRequest(http.MethodGet, "/api/download/"+filesResp.Files[0].ID, nil)
+	adminDLReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
+	adminDLRec := httptest.NewRecorder()
+	h.ServeHTTP(adminDLRec, adminDLReq)
+	if adminDLRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when admin tries to download alice's file, got %d", adminDLRec.Code)
+	}
+
+	// 5. Regular user (Alice) gets 403 on admin telemetry proxies; Admin gets 200.
+	aliceLogsReq := httptest.NewRequest(http.MethodGet, "/api/cluster/logs", nil)
+	aliceLogsReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
+	aliceLogsRec := httptest.NewRecorder()
+	h.ServeHTTP(aliceLogsRec, aliceLogsReq)
+	if aliceLogsRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user on /api/cluster/logs, got %d", aliceLogsRec.Code)
+	}
+
+	stReq := httptest.NewRequest(http.MethodGet, "/api/cluster/status", nil)
+	stReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
 	stRec := httptest.NewRecorder()
-	h.ServeHTTP(stRec, httptest.NewRequest(http.MethodGet, "/api/cluster/status", nil))
+	h.ServeHTTP(stRec, stReq)
 	if stRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/cluster/status: expected 200, got %d", stRec.Code)
 	}
@@ -177,9 +244,11 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		t.Fatalf("expected 2 nodes with opaque StoredChunks, got %+v", st.Nodes)
 	}
 
-	// 6. Proxy /api/cluster/nodes/{id}/chunks returns opaque chunk hashes.
+	// 6. Proxy /api/cluster/nodes/{id}/chunks returns opaque chunk hashes to Admin.
+	ncReq := httptest.NewRequest(http.MethodGet, "/api/cluster/nodes/node-9001/chunks", nil)
+	ncReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
 	ncRec := httptest.NewRecorder()
-	h.ServeHTTP(ncRec, httptest.NewRequest(http.MethodGet, "/api/cluster/nodes/node-9001/chunks", nil))
+	h.ServeHTTP(ncRec, ncReq)
 	if ncRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/cluster/nodes/node-9001/chunks: expected 200, got %d", ncRec.Code)
 	}
@@ -191,15 +260,11 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		t.Fatalf("expected 64-char SHA-256 chunk hashes, got %+v", ncResp.Chunks)
 	}
 
-	// 7. Trigger a 404 on Coordinator and verify /api/cluster/logs?failed=true captures it.
-	resp404, err := http.Get(coordSrv.URL + "/files/" + strings.Repeat("0", 64))
-	if err != nil {
-		t.Fatalf("trigger 404: %v", err)
-	}
-	_ = resp404.Body.Close()
-
+	// 7. Proxy /api/cluster/logs?failed=true captures the 403/4xx event above.
+	logsReq := httptest.NewRequest(http.MethodGet, "/api/cluster/logs?failed=true", nil)
+	logsReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
 	logsRec := httptest.NewRecorder()
-	h.ServeHTTP(logsRec, httptest.NewRequest(http.MethodGet, "/api/cluster/logs?failed=true", nil))
+	h.ServeHTTP(logsRec, logsReq)
 	if logsRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/cluster/logs?failed=true: expected 200, got %d", logsRec.Code)
 	}
@@ -208,12 +273,14 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 		t.Fatalf("decode logs: %v", err)
 	}
 	if logsResp.Stats.Errors < 1 || len(logsResp.Entries) < 1 {
-		t.Fatalf("expected failed=true log entry after 404, got stats=%+v len=%d", logsResp.Stats, len(logsResp.Entries))
+		t.Fatalf("expected failed=true log entry after 403, got stats=%+v len=%d", logsResp.Stats, len(logsResp.Entries))
 	}
 
 	// 8. Proxy /api/cluster/dashboard rewrites data endpoints for embedded iframe use.
+	dashReq := httptest.NewRequest(http.MethodGet, "/api/cluster/dashboard", nil)
+	dashReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
 	dashRec := httptest.NewRecorder()
-	h.ServeHTTP(dashRec, httptest.NewRequest(http.MethodGet, "/api/cluster/dashboard", nil))
+	h.ServeHTTP(dashRec, dashReq)
 	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), `data-status-url="/api/cluster/status"`) {
 		t.Fatalf("expected rewritten embedded dashboard HTML, got code=%d", dashRec.Code)
 	}

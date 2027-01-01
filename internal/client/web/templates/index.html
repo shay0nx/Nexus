@@ -383,18 +383,89 @@
       border-radius: 10px;
       background: var(--bg);
     }
+
+    .auth-wrap {
+      max-width: 440px;
+      margin: 48px auto;
+    }
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .auth-error {
+      display: none;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--red-bg);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+      font-size: 0.84rem;
+    }
+    .field input[type="email"],
+    .field input[type="password"] {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 9px 12px;
+      font-size: 0.87rem;
+    }
+    .admin-only { display: none; }
+    body.is-admin .admin-only { display: inline-flex; }
+    body.is-admin .nav-tab.admin-only { display: inline-block; }
   </style>
 </head>
 <body data-coordinator-url="{{.CoordinatorURL}}">
-  <div class="app">
+  <!-- AUTH VIEW (Login / Register) -->
+  <div id="auth-view" class="auth-wrap" style="display:none;">
+    <div class="card-box">
+      <div class="card-head">
+        <h2>NEXUS Zero-Knowledge Sign In</h2>
+        <span class="muted">JWT + Argon2id</span>
+      </div>
+      <div class="card-body">
+        <div class="auth-tabs">
+          <button type="button" class="nav-tab active" id="auth-mode-login">Sign In</button>
+          <button type="button" class="nav-tab" id="auth-mode-register">Create Account</button>
+        </div>
+        <div class="auth-error" id="auth-error"></div>
+        <form id="auth-form">
+          <div class="field">
+            <label for="auth-email">Email</label>
+            <input type="email" id="auth-email" required autocomplete="email" placeholder="you@example.com" />
+          </div>
+          <div class="field">
+            <label for="auth-password">Password (min 8 characters)</label>
+            <input type="password" id="auth-password" required minlength="8" autocomplete="current-password" placeholder="••••••••" />
+          </div>
+          <button type="submit" class="btn btn-block" id="auth-submit-btn">Sign In</button>
+        </form>
+        <div id="oauth-divider" style="display:none;margin-top:14px;text-align:center;">
+          <a href="/auth/google/login" class="btn btn-ghost btn-block" style="width:100%;">Continue with Google (OAuth 2.0 + PKCE)</a>
+        </div>
+        <p class="muted" style="margin-top:14px;font-size:0.78rem;">
+          All encryption (ML-KEM-768 + X25519 &middot; XChaCha20-Poly1305 STREAM) happens locally. Each account can only access its own files.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN PORTAL VIEW (shown only after /auth/me succeeds) -->
+  <div class="app" id="portal-view" style="display:none;">
     <header>
       <div class="brand">
         <h1>NEXUS Zero-Knowledge Client Portal</h1>
         <p>Local Post-Quantum Encryption (ML-KEM-768 + X25519 &middot; XChaCha20-Poly1305 STREAM &middot; Ed25519) &middot; Coordinator <span class="mono">{{.CoordinatorURL}}</span></p>
       </div>
       <div class="pill-group">
-        <div class="pill"><span class="dot" id="cluster-dot"></span><span id="cluster-pill-text">Checking cluster&hellip;</span></div>
+        <div class="pill admin-only"><span class="dot" id="cluster-dot"></span><span id="cluster-pill-text">Checking cluster&hellip;</span></div>
         <div class="pill mono" title="Client-side vault index">Vault: {{.VaultPath}}</div>
+        <div class="pill" id="user-pill"><span id="user-email" class="mono">&mdash;</span><span class="badge b-purple" id="user-role">USER</span></div>
+        <button type="button" class="btn btn-ghost" id="logout-btn">Sign Out</button>
       </div>
     </header>
 
@@ -405,8 +476,8 @@
     <nav class="nav-tabs" role="tablist">
       <button class="nav-tab active" data-tab="upload">1. Upload &amp; Live Security Pipeline</button>
       <button class="nav-tab" data-tab="files">2. My Files (Local Vault)</button>
-      <button class="nav-tab" data-tab="nodes">3. Node Review Dashboard</button>
-      <button class="nav-tab" data-tab="logs">4. Log Analytics</button>
+      <button class="nav-tab admin-only" data-tab="nodes">3. Node Review Dashboard</button>
+      <button class="nav-tab admin-only" data-tab="logs">4. Log Analytics</button>
     </nav>
 
     <!-- TAB 1: UPLOAD & LIVE SSE SECURITY PIPELINE -->
@@ -656,12 +727,146 @@
       let selectedFile = null;
       let selectedNodeId = null;
       let latestStatus = null;
+      let currentUser = null;
+      let authMode = "login";
+      let pollTimer = null;
 
       function esc(s) {
         return String(s == null ? "" : s)
           .replace(/&/g, "&amp;").replace(/</g, "&lt;")
           .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
       }
+
+      function showAuthView(message) {
+        currentUser = null;
+        document.body.classList.remove("is-admin");
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        document.getElementById("portal-view").style.display = "none";
+        document.getElementById("auth-view").style.display = "block";
+        const errBox = document.getElementById("auth-error");
+        if (message) {
+          errBox.textContent = message;
+          errBox.style.display = "block";
+        } else {
+          errBox.style.display = "none";
+        }
+      }
+
+      function showPortalView(user) {
+        currentUser = user;
+        const isAdmin = user && user.role === "admin";
+        document.body.classList.toggle("is-admin", isAdmin);
+        document.getElementById("user-email").textContent = user.email || "";
+        const roleEl = document.getElementById("user-role");
+        roleEl.textContent = (user.role || "user").toUpperCase();
+        roleEl.className = "badge " + (isAdmin ? "b-warn" : "b-purple");
+
+        document.getElementById("auth-view").style.display = "none";
+        document.getElementById("portal-view").style.display = "block";
+
+        if (!isAdmin && (activeTab === "nodes" || activeTab === "logs")) {
+          switchTab("upload");
+        }
+        loadVault();
+        if (isAdmin) {
+          pollClusterStatus();
+          if (pollTimer) clearInterval(pollTimer);
+          pollTimer = setInterval(function () {
+            if (!currentUser || currentUser.role !== "admin") return;
+            pollClusterStatus();
+            if (activeTab === "logs") pollLogs();
+          }, 2500);
+        }
+      }
+
+      async function apiFetch(url, opts, allowRetry) {
+        const merged = Object.assign({ credentials: "same-origin" }, opts || {});
+        const resp = await fetch(url, merged);
+        if (resp.status === 401 && allowRetry !== false) {
+          const ref = await fetch("/auth/refresh", { method: "POST", credentials: "same-origin" });
+          if (ref.ok) {
+            return fetch(url, merged);
+          }
+          showAuthView("Your session expired. Please sign in again.");
+        }
+        return resp;
+      }
+
+      async function bootstrapSession() {
+        try {
+          let resp = await fetch("/auth/me", { cache: "no-store", credentials: "same-origin" });
+          if (resp.status === 401) {
+            const ref = await fetch("/auth/refresh", { method: "POST", credentials: "same-origin" });
+            if (ref.ok) {
+              resp = await fetch("/auth/me", { cache: "no-store", credentials: "same-origin" });
+            }
+          }
+          if (!resp.ok) {
+            showAuthView("");
+            return;
+          }
+          const me = await resp.json();
+          if (me.oauthEnabled) {
+            document.getElementById("oauth-divider").style.display = "block";
+          }
+          showPortalView(me);
+        } catch (_) {
+          showAuthView("");
+        }
+      }
+
+      document.getElementById("auth-mode-login").addEventListener("click", function () {
+        authMode = "login";
+        this.classList.add("active");
+        document.getElementById("auth-mode-register").classList.remove("active");
+        document.getElementById("auth-submit-btn").textContent = "Sign In";
+        document.getElementById("auth-error").style.display = "none";
+      });
+      document.getElementById("auth-mode-register").addEventListener("click", function () {
+        authMode = "register";
+        this.classList.add("active");
+        document.getElementById("auth-mode-login").classList.remove("active");
+        document.getElementById("auth-submit-btn").textContent = "Create Account";
+        document.getElementById("auth-error").style.display = "none";
+      });
+
+      document.getElementById("auth-form").addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const errBox = document.getElementById("auth-error");
+        errBox.style.display = "none";
+        const email = document.getElementById("auth-email").value.trim();
+        const password = document.getElementById("auth-password").value;
+        const endpoint = authMode === "register" ? "/auth/register" : "/auth/login";
+        try {
+          const resp = await fetch(endpoint, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: email, password: password })
+          });
+          const data = await resp.json().catch(function () { return {}; });
+          if (!resp.ok) {
+            errBox.textContent = data.error || ("Authentication failed (HTTP " + resp.status + ")");
+            errBox.style.display = "block";
+            return;
+          }
+          document.getElementById("auth-password").value = "";
+          if (data.oauthEnabled) {
+            document.getElementById("oauth-divider").style.display = "block";
+          }
+          showPortalView(data.user || { email: email, role: "user" });
+        } catch (err) {
+          errBox.textContent = "Network error: " + err.message;
+          errBox.style.display = "block";
+        }
+      });
+
+      document.getElementById("logout-btn").addEventListener("click", async function () {
+        try {
+          await fetch("/auth/logout", { method: "POST", credentials: "same-origin" });
+        } catch (_) {}
+        showAuthView("");
+      });
 
       function humanBytes(b) {
         if (!Number.isFinite(b) || b < 0) return "0 B";
@@ -678,19 +883,22 @@
       }
 
       function switchTab(tab) {
+        if ((tab === "nodes" || tab === "logs") && (!currentUser || currentUser.role !== "admin")) {
+          tab = "upload";
+        }
         activeTab = tab;
-        document.querySelectorAll(".nav-tab").forEach(function (b) {
+        document.querySelectorAll(".nav-tab[data-tab]").forEach(function (b) {
           b.classList.toggle("active", b.dataset.tab === tab);
         });
         document.querySelectorAll(".panel").forEach(function (p) {
           p.classList.toggle("active", p.id === "panel-" + tab);
         });
         if (tab === "files") loadVault();
-        if (tab === "nodes") pollClusterStatus();
-        if (tab === "logs") pollLogs();
+        if (tab === "nodes" && currentUser && currentUser.role === "admin") pollClusterStatus();
+        if (tab === "logs" && currentUser && currentUser.role === "admin") pollLogs();
       }
 
-      document.querySelectorAll(".nav-tab").forEach(function (b) {
+      document.querySelectorAll(".nav-tab[data-tab]").forEach(function (b) {
         b.addEventListener("click", function () { switchTab(b.dataset.tab); });
       });
 
@@ -767,7 +975,8 @@
         fd.append("pad", document.getElementById("pad-toggle").checked ? "true" : "false");
 
         try {
-          const resp = await fetch("/api/upload", { method: "POST", body: fd });
+          const resp = await apiFetch("/api/upload", { method: "POST", body: fd });
+          if (resp.status === 401) return;
           if (!resp.ok || !resp.body) {
             const txt = await resp.text();
             throw new Error("HTTP " + resp.status + ": " + txt);
@@ -819,10 +1028,13 @@
           statusEl.textContent = "Complete \u2022 Trace " + (payload.traceId || "").slice(0, 12);
           resultBox.className = "result-box";
           resultBox.style.display = "block";
+          const traceMarkup = currentUser && currentUser.role === "admin"
+            ? '<span class="trace-link mono" id="res-trace-link">' + esc(payload.traceId) + '</span>'
+            : '<span class="mono">' + esc(payload.traceId) + '</span>';
           resultBox.innerHTML =
             '<div><strong>Zero-Knowledge Upload Complete</strong> &middot; ' +
             esc(payload.chunkCount) + ' chunk(s), ' + esc(humanBytes(payload.uploadedBytes)) + ' ciphertext (' + esc(payload.healthState) + ')</div>' +
-            '<div class="muted" style="margin-top:4px;">Trace ID: <span class="trace-link mono" id="res-trace-link">' + esc(payload.traceId) + '</span> &middot; Blinded H(ID): <span class="mono">' + esc(shortHash(payload.fileIdHash)) + '</span></div>' +
+            '<div class="muted" style="margin-top:4px;">Trace ID: ' + traceMarkup + ' &middot; Blinded H(ID): <span class="mono">' + esc(shortHash(payload.fileIdHash)) + '</span></div>' +
             '<div class="token-row"><input type="text" readonly value="' + esc(payload.shareToken) + '" id="res-token-field" />' +
             '<button type="button" class="btn btn-ghost" id="res-copy-btn">Copy Token</button></div>';
 
@@ -830,10 +1042,13 @@
             if (navigator.clipboard) navigator.clipboard.writeText(payload.shareToken);
             this.textContent = "Copied!";
           });
-          document.getElementById("res-trace-link").addEventListener("click", function () {
-            document.getElementById("la-trace").value = payload.traceId || "";
-            switchTab("logs");
-          });
+          const traceLink = document.getElementById("res-trace-link");
+          if (traceLink) {
+            traceLink.addEventListener("click", function () {
+              document.getElementById("la-trace").value = payload.traceId || "";
+              switchTab("logs");
+            });
+          }
           loadVault();
         } else if (evName === "error") {
           statusEl.textContent = "Error";
@@ -843,11 +1058,12 @@
         }
       }
 
-      // ---- Tab 2: Local Vault ----
+      // ---- Tab 2: Local Vault (strictly owner-scoped) ----
       async function loadVault() {
         const tbody = document.getElementById("vault-tbody");
         try {
-          const resp = await fetch("/api/files", { cache: "no-store" });
+          const resp = await apiFetch("/api/files", { cache: "no-store" });
+          if (resp.status === 401) return;
           const data = await resp.json();
           const files = Array.isArray(data.files) ? data.files : [];
           if (files.length === 0) {
@@ -867,6 +1083,7 @@
               '<td style="display:flex;gap:8px;flex-wrap:wrap;">' +
                 '<button type="button" class="btn btn-ghost copy-tok" data-tok="' + esc(f.shareToken) + '">Copy Token</button>' +
                 '<a class="btn btn-ghost" href="/api/download/' + encodeURIComponent(f.id) + '">Download &amp; Verify</a>' +
+                '<button type="button" class="btn btn-ghost del-file" data-id="' + esc(f.id) + '" style="color:#fca5a5;">Delete</button>' +
               '</td></tr>';
           }).join("");
 
@@ -875,6 +1092,13 @@
               if (navigator.clipboard) navigator.clipboard.writeText(btn.dataset.tok);
               btn.textContent = "Copied!";
               setTimeout(function () { btn.textContent = "Copy Token"; }, 1200);
+            });
+          });
+          tbody.querySelectorAll(".del-file").forEach(function (btn) {
+            btn.addEventListener("click", async function () {
+              if (!confirm("Delete this file from the Coordinator and local vault?")) return;
+              const resp = await apiFetch("/api/files/" + encodeURIComponent(btn.dataset.id), { method: "DELETE" });
+              if (resp.ok || resp.status === 204) loadVault();
             });
           });
         } catch (err) {
@@ -889,7 +1113,7 @@
         window.location.href = "/api/download-token?token=" + encodeURIComponent(tok);
       });
 
-      // ---- Tab 3: Node Review Dashboard ----
+      // ---- Tab 3: Node Review Dashboard (admin only) ----
       document.getElementById("nodes-mode-integrated").addEventListener("click", function () {
         document.getElementById("nodes-integrated-view").style.display = "block";
         document.getElementById("nodes-embed-view").style.display = "none";
@@ -902,8 +1126,10 @@
       });
 
       async function pollClusterStatus() {
+        if (!currentUser || currentUser.role !== "admin") return;
         try {
-          const resp = await fetch("/api/cluster/status", { cache: "no-store" });
+          const resp = await apiFetch("/api/cluster/status", { cache: "no-store" });
+          if (resp.status === 401 || resp.status === 403) return;
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
           latestStatus = data;
@@ -975,9 +1201,11 @@
       }
 
       async function loadNodeChunks(nodeId) {
+        if (!currentUser || currentUser.role !== "admin") return;
         const tbody = document.getElementById("nr-chunks-tbody");
         try {
-          const resp = await fetch("/api/cluster/nodes/" + encodeURIComponent(nodeId) + "/chunks", { cache: "no-store" });
+          const resp = await apiFetch("/api/cluster/nodes/" + encodeURIComponent(nodeId) + "/chunks", { cache: "no-store" });
+          if (resp.status === 401 || resp.status === 403) return;
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
           const chunks = Array.isArray(data.chunks) ? data.chunks : [];
@@ -998,8 +1226,9 @@
         }
       }
 
-      // ---- Tab 4: Log Analytics ----
+      // ---- Tab 4: Log Analytics (admin only) ----
       async function pollLogs() {
+        if (!currentUser || currentUser.role !== "admin") return;
         const params = new URLSearchParams();
         const level = document.getElementById("la-level").value;
         const failed = document.getElementById("la-failed").checked;
@@ -1012,7 +1241,8 @@
         document.getElementById("la-failed-label").classList.toggle("active", failed);
 
         try {
-          const resp = await fetch("/api/cluster/logs" + (params.toString() ? "?" + params.toString() : ""), { cache: "no-store" });
+          const resp = await apiFetch("/api/cluster/logs" + (params.toString() ? "?" + params.toString() : ""), { cache: "no-store" });
+          if (resp.status === 401 || resp.status === 403) return;
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           const data = await resp.json();
           const st = data.stats || {};
@@ -1070,12 +1300,7 @@
         pollLogs();
       });
 
-      pollClusterStatus();
-      loadVault();
-      setInterval(function () {
-        pollClusterStatus();
-        if (activeTab === "logs") pollLogs();
-      }, 2500);
+      bootstrapSession();
     })();
   </script>
 </body>

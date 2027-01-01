@@ -10,51 +10,55 @@ import (
 	"time"
 
 	"nexus/internal/observability"
+	"nexus/internal/protocol"
 )
 
 func TestAuthTokenMiddleware(t *testing.T) {
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	wrapped := AuthTokenMiddleware("super-secret", "/health")(okHandler)
+	tokens := protocol.NewRoleTokens("node-secret", "client-secret", "admin-secret")
+	wrapped := AuthTokenMiddleware(tokens, "/health")(okHandler)
 
-	t.Run("missing token returns 401", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/chunks/abc", nil)
-		wrapped.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401, got %d", rec.Code)
-		}
-	})
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		token      string
+		wantStatus int
+	}{
+		{"missing token on GET /chunks returns 401", http.MethodGet, "/chunks/abc", "", http.StatusUnauthorized},
+		{"wrong token on GET /chunks returns 401", http.MethodGet, "/chunks/abc", "wrong", http.StatusUnauthorized},
+		{"missing token on POST /replicate returns 401", http.MethodPost, "/replicate", "", http.StatusUnauthorized},
 
-	t.Run("wrong token returns 401", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/chunks/abc", nil)
-		req.Header.Set("Authorization", "Bearer wrong")
-		wrapped.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401, got %d", rec.Code)
-		}
-	})
+		{"client token on PUT /chunks returns 200", http.MethodPut, "/chunks/abc", "client-secret", http.StatusOK},
+		{"client token on GET /chunks returns 200", http.MethodGet, "/chunks/abc", "client-secret", http.StatusOK},
+		{"node token on PUT /chunks returns 200", http.MethodPut, "/chunks/abc", "node-secret", http.StatusOK},
+		{"node token on GET /chunks returns 200", http.MethodGet, "/chunks/abc", "node-secret", http.StatusOK},
+		{"node token on DELETE /chunks returns 200", http.MethodDelete, "/chunks/abc", "node-secret", http.StatusOK},
+		{"node token on POST /replicate returns 200", http.MethodPost, "/replicate", "node-secret", http.StatusOK},
 
-	t.Run("valid token returns 200", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/chunks/abc", nil)
-		req.Header.Set("Authorization", "Bearer super-secret")
-		wrapped.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", rec.Code)
-		}
-	})
+		{"client token on POST /replicate returns 403", http.MethodPost, "/replicate", "client-secret", http.StatusForbidden},
+		{"client token on DELETE /chunks returns 403", http.MethodDelete, "/chunks/abc", "client-secret", http.StatusForbidden},
+		{"admin token on PUT /chunks returns 403", http.MethodPut, "/chunks/abc", "admin-secret", http.StatusForbidden},
+		{"admin token on POST /replicate returns 403", http.MethodPost, "/replicate", "admin-secret", http.StatusForbidden},
 
-	t.Run("exempt /health returns 200 without token", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/health", nil)
-		wrapped.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200 for exempt path, got %d", rec.Code)
-		}
-	})
+		{"exempt /health returns 200 without token", http.MethodGet, "/health", "", http.StatusOK},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			wrapped.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("%s %s: expected %d, got %d (body=%s)", tc.method, tc.path, tc.wantStatus, rec.Code, rec.Body.String())
+			}
+		})
+	}
 }
 
 func TestRateLimitMiddleware(t *testing.T) {

@@ -32,6 +32,7 @@ type Node struct {
 // FileRecord stores zero-knowledge metadata for an uploaded file indexed by H(ID).
 type FileRecord struct {
 	FileIDHash     string
+	OwnerID        string
 	ManifestJSON   []byte
 	AccessCount    int
 	HealthState    string

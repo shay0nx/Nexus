@@ -57,6 +57,9 @@ func newTestService(t *testing.T, strategy replication.ReplicationStrategy) (*Co
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.Exec(`INSERT INTO users (id, email, role, created_at) VALUES ('u1', 'u1@test.local', 'user', 0), ('u2', 'u2@test.local', 'admin', 0)`); err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
 
 	baseRepo := repository.NewSQLiteMetadataRepository(conn)
 	repo := repository.NewCachingMetadataProxy(baseRepo, 10*time.Second)
@@ -148,7 +151,7 @@ func TestCommitFileManifestValidation(t *testing.T) {
 	chunkHash := nxcrypto.HashID("chunk-0")
 	manifestJSON := buildSignedManifestJSON(t, fileHash, []string{chunkHash})
 
-	health, err := svc.CommitFile(ctx, fileHash, manifestJSON, []CommittedChunk{
+	health, err := svc.CommitFile(ctx, "u1", fileHash, manifestJSON, []CommittedChunk{
 		{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
 	})
 	if err != nil {
@@ -158,8 +161,13 @@ func TestCommitFileManifestValidation(t *testing.T) {
 		t.Fatalf("expected HEALTHY, got %q", health)
 	}
 
+	// Owner isolation: another user (u2, even with admin role) receives ErrNotFound.
+	if _, err := svc.LookupFile(ctx, "u2", fileHash); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("cross-owner LookupFile: expected ErrNotFound, got %v", err)
+	}
+
 	// Mismatched fileIdHash -> ErrInvalidInput
-	_, err = svc.CommitFile(ctx, nxcrypto.HashID("other-file"), manifestJSON, []CommittedChunk{
+	_, err = svc.CommitFile(ctx, "u1", nxcrypto.HashID("other-file"), manifestJSON, []CommittedChunk{
 		{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
 	})
 	if !errors.Is(err, ErrInvalidInput) {
@@ -171,7 +179,7 @@ func TestCommitFileManifestValidation(t *testing.T) {
 	_ = json.Unmarshal(manifestJSON, &obj)
 	obj["version"] = 99
 	tamperedJSON, _ := json.Marshal(obj)
-	_, err = svc.CommitFile(ctx, fileHash, tamperedJSON, []CommittedChunk{
+	_, err = svc.CommitFile(ctx, "u1", fileHash, tamperedJSON, []CommittedChunk{
 		{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
 	})
 	if !errors.Is(err, ErrInvalidInput) {
@@ -186,10 +194,10 @@ func TestAdaptiveVsFixedPopularityEvents(t *testing.T) {
 	manifestJSON := buildSignedManifestJSON(t, fileHash, []string{chunkHash})
 
 	t.Run("adaptive strategy publishes FileHotEvent on threshold", func(t *testing.T) {
-		svc, _, bus, _ := newTestService(t, replication.NewAdaptivePopularityStrategy(2))
+		svc, _, bus, now := newTestService(t, replication.NewAdaptivePopularityStrategy(2))
 		_ = svc.RegisterNode(ctx, "A", "http://localhost:9101", 1000, 0)
 		_ = svc.RegisterNode(ctx, "B", "http://localhost:9102", 1000, 0)
-		if _, err := svc.CommitFile(ctx, fileHash, manifestJSON, []CommittedChunk{
+		if _, err := svc.CommitFile(ctx, "u1", fileHash, manifestJSON, []CommittedChunk{
 			{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
 		}); err != nil {
 			t.Fatalf("CommitFile: %v", err)
@@ -200,7 +208,7 @@ func TestAdaptiveVsFixedPopularityEvents(t *testing.T) {
 			hotEvents = append(hotEvents, e.(events.FileHotEvent))
 		})
 
-		v1, err := svc.LookupFile(ctx, fileHash)
+		v1, err := svc.LookupFile(ctx, "u1", fileHash)
 		if err != nil {
 			t.Fatalf("1st LookupFile: %v", err)
 		}
@@ -208,9 +216,18 @@ func TestAdaptiveVsFixedPopularityEvents(t *testing.T) {
 			t.Fatalf("after 1st lookup: target=%d events=%d", v1.Record.TargetReplicas, len(hotEvents))
 		}
 
-		v2, err := svc.LookupFile(ctx, fileHash)
+		// Regression test: advance clock past HeartbeatTimeout (9s > 8s) while cache TTL (10s)
+		// is still warm and nodes heartbeat fresh — LookupFile must still return live replicas!
+		*now = now.Add(9 * time.Second)
+		_ = svc.Heartbeat(ctx, "A", 1000, 1)
+		_ = svc.Heartbeat(ctx, "B", 1000, 1)
+
+		v2, err := svc.LookupFile(ctx, "u1", fileHash)
 		if err != nil {
 			t.Fatalf("2nd LookupFile: %v", err)
+		}
+		if len(v2.Chunks) != 1 || len(v2.Chunks[0].Nodes) != 2 {
+			t.Fatalf("expected 2 live replicas on cached lookup with fresh heartbeats, got %+v", v2.Chunks)
 		}
 		if v2.Record.TargetReplicas != 3 {
 			t.Fatalf("after 2nd lookup: expected target=3, got %d", v2.Record.TargetReplicas)
@@ -224,7 +241,7 @@ func TestAdaptiveVsFixedPopularityEvents(t *testing.T) {
 		svc, _, bus, _ := newTestService(t, replication.FixedReplicationStrategy{})
 		_ = svc.RegisterNode(ctx, "A", "http://localhost:9101", 1000, 0)
 		_ = svc.RegisterNode(ctx, "B", "http://localhost:9102", 1000, 0)
-		_, _ = svc.CommitFile(ctx, fileHash, manifestJSON, []CommittedChunk{
+		_, _ = svc.CommitFile(ctx, "u1", fileHash, manifestJSON, []CommittedChunk{
 			{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
 		})
 
@@ -232,7 +249,7 @@ func TestAdaptiveVsFixedPopularityEvents(t *testing.T) {
 		bus.Subscribe(events.TopicFileHot, func(_ context.Context, _ events.Event) { hotCount++ })
 
 		for i := 0; i < 5; i++ {
-			if _, err := svc.LookupFile(ctx, fileHash); err != nil {
+			if _, err := svc.LookupFile(ctx, "u1", fileHash); err != nil {
 				t.Fatalf("LookupFile %d: %v", i, err)
 			}
 		}
@@ -254,7 +271,7 @@ func TestNodeDownDetectionAndSelfHeal(t *testing.T) {
 	chunkHash := nxcrypto.HashID("heal-chunk-0")
 	manifestJSON := buildSignedManifestJSON(t, fileHash, []string{chunkHash})
 
-	if _, err := svc.CommitFile(ctx, fileHash, manifestJSON, []CommittedChunk{
+	if _, err := svc.CommitFile(ctx, "u1", fileHash, manifestJSON, []CommittedChunk{
 		{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
 	}); err != nil {
 		t.Fatalf("CommitFile: %v", err)

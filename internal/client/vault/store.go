@@ -26,6 +26,7 @@ var ErrNotFound = errors.New("vault: entry not found")
 // Entry represents a single uploaded file recorded in the user's local vault.
 type Entry struct {
 	ID            string    `json:"id"`
+	OwnerID       string    `json:"ownerId,omitempty"`
 	DisplayName   string    `json:"displayName"`
 	OriginalName  string    `json:"originalName"`
 	ShareToken    string    `json:"shareToken"`
@@ -122,6 +123,23 @@ func (s *Store) List() ([]Entry, error) {
 	return out, nil
 }
 
+// ListByOwner returns a newest-first copy of vault entries belonging strictly to ownerID.
+func (s *Store) ListByOwner(ownerID string) ([]Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]Entry, 0)
+	for _, e := range s.entries {
+		if e.OwnerID == ownerID {
+			out = append(out, e)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
 // Get returns the vault entry matching id, or ErrNotFound.
 func (s *Store) Get(id string) (Entry, error) {
 	s.mu.RLock()
@@ -129,6 +147,19 @@ func (s *Store) Get(id string) (Entry, error) {
 
 	for _, e := range s.entries {
 		if e.ID == id {
+			return e, nil
+		}
+	}
+	return Entry{}, ErrNotFound
+}
+
+// GetForOwner returns the vault entry matching id only if it belongs to ownerID, else ErrNotFound.
+func (s *Store) GetForOwner(id, ownerID string) (Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, e := range s.entries {
+		if e.ID == id && e.OwnerID == ownerID {
 			return e, nil
 		}
 	}
@@ -143,6 +174,30 @@ func (s *Store) Delete(id string) error {
 	idx := -1
 	for i, e := range s.entries {
 		if e.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return ErrNotFound
+	}
+	prev := append([]Entry(nil), s.entries...)
+	s.entries = append(s.entries[:idx], s.entries[idx+1:]...)
+	if err := s.saveLocked(); err != nil {
+		s.entries = prev
+		return err
+	}
+	return nil
+}
+
+// DeleteForOwner removes the vault entry matching id only if it belongs to ownerID, else ErrNotFound.
+func (s *Store) DeleteForOwner(id, ownerID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i, e := range s.entries {
+		if e.ID == id && e.OwnerID == ownerID {
 			idx = i
 			break
 		}

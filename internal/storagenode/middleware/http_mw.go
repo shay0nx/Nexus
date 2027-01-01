@@ -6,13 +6,14 @@
 package middleware
 
 import (
-	"crypto/subtle"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/observability"
 	"nexus/internal/protocol"
 )
@@ -110,19 +111,31 @@ func LoggingMiddleware(logger *observability.Logger) Middleware {
 	}
 }
 
-// [SADP: Decorator Pattern - HTTP Middleware Stack]
-// AuthTokenMiddleware enforces a shared Bearer token using constant-time comparison.
-// If token is empty, authentication is bypassed. Paths in exemptPaths skip auth checks.
-func AuthTokenMiddleware(token string, exemptPaths ...string) Middleware {
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// AuthTokenMiddleware is a convenience wrapper around AuthMiddleware with no JWT secret configured.
+func AuthTokenMiddleware(tokens protocol.RoleTokens, exemptPaths ...string) Middleware {
+	return AuthMiddleware(tokens, nil, exemptPaths...)
+}
+
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
+// AuthMiddleware enforces constant-time Bearer token verification (NEXUS_NODE_TOKEN) and optional
+// HS256 user JWT verification (NEXUS_JWT_SECRET) with route-level RBAC:
+//   - Paths in exemptPaths (e.g., /health) bypass authentication.
+//   - If tokens.IsEmpty() && len(jwtSecret) == 0, authentication is bypassed (isolated unit tests).
+//   - Missing or unrecognized tokens return 401 Unauthorized.
+//   - PUT/GET/HEAD /chunks/{hash} allow role 'node', 'client', or an authenticated user JWT ('user'/'admin').
+//   - POST /replicate and DELETE /chunks/{hash} strictly require NEXUS_NODE_TOKEN (role 'node'; 403 for users/clients).
+func AuthMiddleware(tokens protocol.RoleTokens, jwtSecret []byte, exemptPaths ...string) Middleware {
 	exempt := make(map[string]struct{}, len(exemptPaths))
 	for _, p := range exemptPaths {
 		exempt[p] = struct{}{}
 	}
-	expected := []byte(token)
+	secret := make([]byte, len(jwtSecret))
+	copy(secret, jwtSecret)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if len(expected) == 0 {
+			if tokens.IsEmpty() && len(secret) == 0 {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -131,20 +144,53 @@ func AuthTokenMiddleware(token string, exemptPaths ...string) Middleware {
 				return
 			}
 
-			authHeader := r.Header.Get("Authorization")
-			const prefix = "Bearer "
-			if !strings.HasPrefix(authHeader, prefix) {
+			bearer, ok := protocol.ParseBearerToken(r.Header.Get("Authorization"))
+			if !ok {
 				writeJSONError(w, http.StatusUnauthorized, "missing or invalid bearer token")
 				return
 			}
-			provided := []byte(strings.TrimPrefix(authHeader, prefix))
-			if subtle.ConstantTimeCompare(provided, expected) != 1 {
+
+			var ctx context.Context
+			if roles := tokens.ResolveRoles(bearer); len(roles) > 0 {
+				ctx = protocol.ContextWithRoles(r.Context(), roles)
+			} else if len(secret) > 0 {
+				claims, err := auth.VerifyJWT(bearer, secret, time.Now().UTC())
+				if err != nil {
+					writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+					return
+				}
+				ctx = auth.ContextWithClaims(r.Context(), claims)
+				ctx = protocol.ContextWithRole(ctx, protocol.RoleClient)
+			} else {
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 
-			next.ServeHTTP(w, r)
+			if !isStorageNodeRouteAllowed(r.Method, r.URL.Path, ctx) {
+				writeJSONError(w, http.StatusForbidden, "forbidden: insufficient role permissions")
+				return
+			}
+
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+func isStorageNodeRouteAllowed(method, path string, ctx context.Context) bool {
+	switch {
+	case path == "/replicate":
+		return protocol.HasAnyRole(ctx, protocol.RoleNode)
+	case strings.HasPrefix(path, "/chunks/"):
+		switch method {
+		case http.MethodPut, http.MethodGet, http.MethodHead:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode, protocol.RoleClient)
+		case http.MethodDelete:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode)
+		default:
+			return protocol.HasAnyRole(ctx, protocol.RoleNode)
+		}
+	default:
+		return protocol.HasAnyRole(ctx, protocol.RoleNode)
 	}
 }
 

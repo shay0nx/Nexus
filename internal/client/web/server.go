@@ -5,8 +5,7 @@
 // all metadata scrubbing, chunking, Hybrid ML-KEM-768 + X25519 key encapsulation, XChaCha20-Poly1305
 // STREAM encryption, optional PURBS padding, and Ed25519 signing locally before any network call.
 // The Coordinator remains cryptographically blind to plaintext filenames, file contents, and keys,
-// while the Client UI safely proxies read-only cluster status, opaque node chunk hashes, and
-// structured Log Analytics into a single zero-build multi-tab portal.
+// while enforcing JWT authentication, admin RBAC on telemetry routes, and strict owner isolation.
 package web
 
 import (
@@ -24,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/client/facade"
 	"nexus/internal/client/resilience"
 	"nexus/internal/client/vault"
@@ -39,17 +39,20 @@ var webTemplatesFS embed.FS
 
 var indexTmpl = template.Must(template.ParseFS(webTemplatesFS, "templates/index.html"))
 
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 // Config holds runtime parameters for the local Client Web UI server.
 type Config struct {
 	CoordinatorURL string
-	NodeToken      string
+	ClientToken    string // Optional fallback bearer token for non-browser tests
+	AdminToken     string // Optional fallback bearer token for non-browser tests
+	NodeToken      string // Deprecated alias; unused for browser user sessions
 	ChunkSize      int
 }
 
 // [SADP: MVC / Presentation Layer & Zero-Knowledge Separation]
 // [SADP: SRP - Single Responsibility Principle]
-// Server serves the embedded Client Web UI and exposes local SSE upload, Vault browse/download,
-// and read-only Coordinator proxy endpoints.
+// Server serves the embedded Client Web UI and exposes auth proxy routes, local SSE upload,
+// owner-scoped Vault browse/download/delete, and JWT-authenticated Coordinator proxy endpoints.
 type Server struct {
 	cfg        Config
 	factory    *nxcrypto.CryptoProviderFactory
@@ -83,12 +86,24 @@ func NewServer(cfg Config, factory *nxcrypto.CryptoProviderFactory, vaultStore *
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
+
+	// Auth proxy routes forwarding cookies & Set-Cookie seamlessly between browser and Coordinator.
+	mux.HandleFunc("POST /auth/register", s.handleProxyAuth)
+	mux.HandleFunc("POST /auth/login", s.handleProxyAuth)
+	mux.HandleFunc("POST /auth/refresh", s.handleProxyAuth)
+	mux.HandleFunc("POST /auth/logout", s.handleProxyAuth)
+	mux.HandleFunc("GET /auth/me", s.handleProxyAuth)
+	mux.HandleFunc("GET /auth/google/login", s.handleProxyAuthRedirect)
+	mux.HandleFunc("GET /auth/google/callback", s.handleProxyAuthRedirect)
+
+	// Authenticated, owner-scoped local encryption & vault routes.
 	mux.HandleFunc("POST /api/upload", s.handleUploadSSE)
 	mux.HandleFunc("GET /api/files", s.handleListFiles)
+	mux.HandleFunc("DELETE /api/files/{id}", s.handleDeleteFile)
 	mux.HandleFunc("GET /api/download/{id}", s.handleDownloadByID)
 	mux.HandleFunc("GET /api/download-token", s.handleDownloadByToken)
 
-	// Read-only Coordinator proxy routes for the integrated Node Review & Log Analytics tabs.
+	// Admin telemetry proxy routes (forward caller's JWT; Coordinator enforces RequireRole("admin")).
 	mux.HandleFunc("GET /api/cluster/status", s.handleProxyStatus)
 	mux.HandleFunc("GET /api/cluster/nodes/{id}/chunks", s.handleProxyNodeChunks)
 	mux.HandleFunc("GET /api/cluster/logs", s.handleProxyLogs)
@@ -100,6 +115,13 @@ type indexViewData struct {
 	Title          string
 	CoordinatorURL string
 	VaultPath      string
+}
+
+type authenticatedUser struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	Role  string `json:"role"`
+	Token string `json:"-"`
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -128,9 +150,148 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+// authenticateRequest extracts the caller's JWT (Authorization header or nexus_access cookie)
+// and validates it against Coordinator GET /auth/me to resolve the canonical userID & role.
+func (s *Server) authenticateRequest(r *http.Request) (*authenticatedUser, int, string) {
+	tok := auth.ExtractRequestToken(r)
+	if tok == "" {
+		return nil, http.StatusUnauthorized, "authentication required"
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.cfg.CoordinatorURL+"/auth/me", nil)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err.Error()
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if traceID := r.Header.Get(observability.HeaderTraceID); traceID != "" {
+		req.Header.Set(observability.HeaderTraceID, traceID)
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, http.StatusBadGateway, "coordinator unreachable: " + err.Error()
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, http.StatusUnauthorized, "invalid or expired session"
+	}
+
+	var u authenticatedUser
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&u); err != nil || u.ID == "" {
+		return nil, http.StatusUnauthorized, "invalid session payload"
+	}
+	u.Token = tok
+	return &u, http.StatusOK, ""
+}
+
+// handleProxyAuth forwards /auth/* JSON requests to the Coordinator and relays Set-Cookie headers.
+func (s *Server) handleProxyAuth(w http.ResponseWriter, r *http.Request) {
+	target := s.cfg.CoordinatorURL + r.URL.Path
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+
+	var body io.Reader
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<10))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		if len(raw) > 0 {
+			body = bytes.NewReader(raw)
+		}
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, body)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	if authHdr := r.Header.Get("Authorization"); authHdr != "" {
+		req.Header.Set("Authorization", authHdr)
+	}
+	if cookieHdr := r.Header.Get("Cookie"); cookieHdr != "" {
+		req.Header.Set("Cookie", cookieHdr)
+	}
+	if traceID := r.Header.Get(observability.HeaderTraceID); traceID != "" {
+		req.Header.Set(observability.HeaderTraceID, traceID)
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "coordinator unreachable: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	for _, sc := range resp.Header.Values("Set-Cookie") {
+		w.Header().Add("Set-Cookie", sc)
+	}
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "failed to read coordinator auth response")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
+}
+
+// handleProxyAuthRedirect forwards OAuth redirect flows without auto-following 302 responses.
+func (s *Server) handleProxyAuthRedirect(w http.ResponseWriter, r *http.Request) {
+	target := s.cfg.CoordinatorURL + r.URL.Path
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, nil)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if cookieHdr := r.Header.Get("Cookie"); cookieHdr != "" {
+		req.Header.Set("Cookie", cookieHdr)
+	}
+
+	noRedirectClient := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "coordinator unreachable: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	for _, sc := range resp.Header.Values("Set-Cookie") {
+		w.Header().Add("Set-Cookie", sc)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		w.Header().Set("Location", loc)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
+}
+
 // handleUploadSSE accepts a multipart file upload (file, optional customName, optional pad)
 // and streams real-time Server-Sent Events (text/event-stream) for all 9 UploadFacade stages.
 func (s *Server) handleUploadSSE(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxWebUploadBytes)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "failed to parse multipart upload: "+err.Error())
@@ -184,12 +345,12 @@ func (s *Server) handleUploadSSE(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second)
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second, facade.WithBearerToken(user.Token))
 	pusher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 5 * time.Second,
 		MaxRetries:     2,
 		InitialBackoff: 150 * time.Millisecond,
-		AuthToken:      s.cfg.NodeToken,
+		AuthToken:      user.Token,
 	}, s.logger)
 
 	upFacade := facade.NewUploadFacade(s.factory, coord, pusher, s.logger, facade.UploadConfig{
@@ -217,6 +378,7 @@ func (s *Server) handleUploadSSE(w http.ResponseWriter, r *http.Request) {
 	var savedEntry vault.Entry
 	if s.vault != nil {
 		entry, verr := s.vault.Add(vault.Entry{
+			OwnerID:       user.ID,
 			DisplayName:   displayName,
 			OriginalName:  res.OriginalFilename,
 			ShareToken:    res.ShareToken,
@@ -254,12 +416,17 @@ func (s *Server) handleUploadSSE(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleListFiles(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
 	if s.vault == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"files": []vault.Entry{}})
 		return
 	}
-	entries, err := s.vault.List()
+	entries, err := s.vault.ListByOwner(user.ID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -273,40 +440,86 @@ func (s *Server) handleListFiles(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleDownloadByID(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
 	if s.vault == nil {
 		writeJSONError(w, http.StatusNotFound, "vault not configured")
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	entry, err := s.vault.Get(id)
+	entry, err := s.vault.GetForOwner(id, user.ID)
 	if err != nil {
 		if errors.Is(err, vault.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, "file not found in local vault")
+			writeJSONError(w, http.StatusNotFound, "file not found")
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.streamVerifiedDownload(w, r, entry.ShareToken, entry.DisplayName)
+
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 10*time.Second, facade.WithBearerToken(user.Token))
+	if err := coord.DeleteFile(r.Context(), entry.FileIDHash); err != nil {
+		// If Coordinator already returned 404, still allow cleaning up the local vault entry.
+		if !strings.Contains(err.Error(), "HTTP 404") {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	if err := s.vault.DeleteForOwner(id, user.ID); err != nil && !errors.Is(err, vault.ErrNotFound) {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDownloadByID(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
+	if s.vault == nil {
+		writeJSONError(w, http.StatusNotFound, "vault not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	entry, err := s.vault.GetForOwner(id, user.ID)
+	if err != nil {
+		if errors.Is(err, vault.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.streamVerifiedDownload(w, r, user.Token, entry.ShareToken, entry.DisplayName)
 }
 
 func (s *Server) handleDownloadByToken(w http.ResponseWriter, r *http.Request) {
+	user, code, errMsg := s.authenticateRequest(r)
+	if user == nil {
+		writeJSONError(w, code, errMsg)
+		return
+	}
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if token == "" {
 		writeJSONError(w, http.StatusBadRequest, "missing 'token' query parameter")
 		return
 	}
-	s.streamVerifiedDownload(w, r, token, "")
+	s.streamVerifiedDownload(w, r, user.Token, token, "")
 }
 
-func (s *Server) streamVerifiedDownload(w http.ResponseWriter, r *http.Request, shareToken, preferredName string) {
-	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second)
+func (s *Server) streamVerifiedDownload(w http.ResponseWriter, r *http.Request, userJWT, shareToken, preferredName string) {
+	coord := facade.NewHTTPCoordinatorClient(s.cfg.CoordinatorURL, 15*time.Second, facade.WithBearerToken(userJWT))
 	fetcher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 2 * time.Second,
 		MaxRetries:     2,
 		InitialBackoff: 150 * time.Millisecond,
-		AuthToken:      s.cfg.NodeToken,
+		AuthToken:      userJWT,
 	}, s.logger)
 	dlFacade := facade.NewDownloadFacade(s.factory, coord, fetcher, s.logger)
 
@@ -318,6 +531,10 @@ func (s *Server) streamVerifiedDownload(w http.ResponseWriter, r *http.Request, 
 			status = http.StatusUnprocessableEntity
 		} else if errors.Is(err, facade.ErrInvalidShareToken) {
 			status = http.StatusBadRequest
+		} else if strings.Contains(err.Error(), "HTTP 404") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "HTTP 401") {
+			status = http.StatusUnauthorized
 		}
 		writeJSONError(w, status, err.Error())
 		return
@@ -367,6 +584,9 @@ func (s *Server) handleProxyDashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to build coordinator request", http.StatusInternalServerError)
 		return
 	}
+	if tok := auth.ExtractRequestToken(r); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		http.Error(w, "coordinator unreachable: "+err.Error(), http.StatusBadGateway)
@@ -377,6 +597,12 @@ func (s *Server) handleProxyDashboard(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		http.Error(w, "failed to read coordinator dashboard", http.StatusBadGateway)
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body)
 		return
 	}
 	rewritten := strings.ReplaceAll(string(body), `data-status-url="/status"`, `data-status-url="/api/cluster/status"`)
@@ -397,6 +623,10 @@ func (s *Server) proxyCoordinatorJSON(w http.ResponseWriter, r *http.Request, ta
 	}
 	if traceID := r.Header.Get(observability.HeaderTraceID); traceID != "" {
 		req.Header.Set(observability.HeaderTraceID, traceID)
+	}
+	// Forward the caller's own JWT so Coordinator's RequireAuth + RequireRole("admin") enforces RBAC.
+	if tok := auth.ExtractRequestToken(r); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

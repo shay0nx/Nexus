@@ -7,11 +7,15 @@ import (
 
 const (
 	PathNodes         = "/nodes"
+	PathAPINodes      = "/api/nodes"
+	PathAPIHealth     = "/api/health"
+	PathFiles         = "/files"
 	PathFilesAllocate = "/files/allocate"
 	PathFilesCommit   = "/files/commit"
 	PathStatus        = "/status"
 	PathDashboard     = "/dashboard"
 	PathAPILogs       = "/api/logs"
+	PathHealth        = "/health"
 )
 
 // NodeChunkInfo describes a single opaque encrypted chunk stored on a Storage Node.
@@ -130,4 +134,15 @@ type StatusResponse struct {
 	Files       []FileStatus `json:"files"`
 	Cache       CacheStats   `json:"cache"`
 	GeneratedAt time.Time    `json:"generatedAt"`
+}
+
+// UserFileItem summarizes a single file owned by the authenticated user for GET /files.
+// Contains only blinded H(ID) and replication metadata — never plaintext filenames.
+type UserFileItem struct {
+	FileIDHash     string    `json:"fileIdHash"`
+	HealthState    string    `json:"healthState"`
+	AccessCount    int       `json:"accessCount"`
+	TargetReplicas int       `json:"targetReplicas"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }

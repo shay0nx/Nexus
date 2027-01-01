@@ -41,12 +41,12 @@ func TestScrubMetadataJPEG(t *testing.T) {
 
 func TestUploadInputEmitsAll9StagesAndDownloadMemoryRoundTrip(t *testing.T) {
 	tc := startTestCluster(t, "pipe-token")
-	coord := NewHTTPCoordinatorClient(tc.coordSrv.URL, 5*time.Second)
+	coord := NewHTTPCoordinatorClient(tc.coordSrv.URL, 5*time.Second, WithBearerToken(tc.clientToken))
 	fetcher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 2 * time.Second,
 		MaxRetries:     1,
 		InitialBackoff: 10 * time.Millisecond,
-		AuthToken:      tc.token,
+		AuthToken:      tc.clientToken,
 	}, nil)
 
 	up := NewUploadFacade(nil, coord, fetcher, nil, UploadConfig{

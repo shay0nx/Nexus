@@ -36,11 +36,23 @@ type StatusCoordinator interface {
 }
 
 // [SADP: SRP - Single Responsibility Principle]
+// [SADP: Zero-Trust RBAC & Decorator Middleware] - Enforces least-privilege role separation (node / client / admin) via constant-time bearer token verification without hardcoding secrets.
 // HTTPCoordinatorClient communicates with the Coordinator Control Plane over HTTP JSON,
-// propagating X-Trace-Id and X-File-Id headers from context.
+// propagating X-Trace-Id, X-File-Id, and Authorization: Bearer headers.
 type HTTPCoordinatorClient struct {
-	baseURL string
-	client  *http.Client
+	baseURL   string
+	authToken string
+	client    *http.Client
+}
+
+// CoordinatorClientOption configures optional HTTPCoordinatorClient settings.
+type CoordinatorClientOption func(*HTTPCoordinatorClient)
+
+// WithBearerToken configures the Authorization: Bearer token sent on Coordinator requests.
+func WithBearerToken(token string) CoordinatorClientOption {
+	return func(c *HTTPCoordinatorClient) {
+		c.authToken = strings.TrimSpace(token)
+	}
 }
 
 var (
@@ -50,14 +62,20 @@ var (
 )
 
 // NewHTTPCoordinatorClient constructs an HTTP client targeting the Coordinator at baseURL.
-func NewHTTPCoordinatorClient(baseURL string, timeout time.Duration) *HTTPCoordinatorClient {
+func NewHTTPCoordinatorClient(baseURL string, timeout time.Duration, opts ...CoordinatorClientOption) *HTTPCoordinatorClient {
 	if timeout <= 0 {
 		timeout = defaultCoordinatorTimeout
 	}
-	return &HTTPCoordinatorClient{
+	c := &HTTPCoordinatorClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		client:  &http.Client{Timeout: timeout},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
 }
 
 // Allocate requests target Storage Node placements from POST /files/allocate.
@@ -96,6 +114,53 @@ func (c *HTTPCoordinatorClient) Status(ctx context.Context) (protocol.StatusResp
 	return resp, nil
 }
 
+// AuthResponse represents the JSON response from POST /auth/register or POST /auth/login.
+type AuthResponse struct {
+	User struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	} `json:"user"`
+	AccessToken string    `json:"accessToken"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+}
+
+// Register creates a new user account via POST /auth/register.
+func (c *HTTPCoordinatorClient) Register(ctx context.Context, email, password string) (AuthResponse, error) {
+	var resp AuthResponse
+	body := map[string]string{"email": email, "password": password}
+	if err := c.doJSON(ctx, http.MethodPost, c.baseURL+"/auth/register", body, &resp); err != nil {
+		return AuthResponse{}, err
+	}
+	return resp, nil
+}
+
+// Login authenticates an existing user via POST /auth/login.
+func (c *HTTPCoordinatorClient) Login(ctx context.Context, email, password string) (AuthResponse, error) {
+	var resp AuthResponse
+	body := map[string]string{"email": email, "password": password}
+	if err := c.doJSON(ctx, http.MethodPost, c.baseURL+"/auth/login", body, &resp); err != nil {
+		return AuthResponse{}, err
+	}
+	return resp, nil
+}
+
+// ListFiles lists blinded file metadata belonging strictly to the authenticated user via GET /files.
+func (c *HTTPCoordinatorClient) ListFiles(ctx context.Context) ([]protocol.UserFileItem, error) {
+	var resp struct {
+		Files []protocol.UserFileItem `json:"files"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, c.baseURL+protocol.PathFiles, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Files, nil
+}
+
+// DeleteFile deletes a file belonging to the authenticated user via DELETE /files/{idHash}.
+func (c *HTTPCoordinatorClient) DeleteFile(ctx context.Context, fileIDHash string) error {
+	return c.doJSON(ctx, http.MethodDelete, c.baseURL+"/files/"+fileIDHash, nil, nil)
+}
+
 func (c *HTTPCoordinatorClient) doJSON(ctx context.Context, method, endpoint string, reqBody any, respBody any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -121,6 +186,9 @@ func (c *HTTPCoordinatorClient) doJSON(ctx context.Context, method, endpoint str
 	}
 	if fileID := observability.FileIDFromContext(ctx); fileID != "" {
 		req.Header.Set(observability.HeaderFileID, fileID)
+	}
+	if c.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 
 	resp, err := c.client.Do(req)

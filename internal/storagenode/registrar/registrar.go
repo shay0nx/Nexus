@@ -67,7 +67,7 @@ func New(cfg Config, stats store.ChunkStats, logger *observability.Logger) *Regi
 		coordinatorURL: strings.TrimRight(cfg.CoordinatorURL, "/"),
 		nodeID:         cfg.NodeID,
 		address:        cfg.Address,
-		token:          cfg.Token,
+		token:          strings.TrimSpace(cfg.Token),
 		stats:          stats,
 		client:         client,
 		logger:         logger,

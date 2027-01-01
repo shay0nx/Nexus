@@ -37,12 +37,17 @@ func main() {
 	if defaultCoord == "" {
 		defaultCoord = "http://localhost:8080"
 	}
-	defaultToken := os.Getenv("NEXUS_NODE_TOKEN")
+	defaultToken := firstNonEmpty(os.Getenv("NEXUS_AUTH_TOKEN"), os.Getenv("NEXUS_CLIENT_TOKEN"))
+	defaultEmail := os.Getenv("NEXUS_USER_EMAIL")
+	defaultPassword := os.Getenv("NEXUS_USER_PASSWORD")
 
 	globalFS := flag.NewFlagSet("client", flag.ContinueOnError)
 	globalFS.SetOutput(os.Stderr)
 	globalCoord := globalFS.String("coordinator", defaultCoord, "Coordinator base URL")
-	globalToken := globalFS.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	globalToken := globalFS.String("token", defaultToken, "JWT access token (or NEXUS_AUTH_TOKEN)")
+	globalClientToken := globalFS.String("client-token", "", "alias for -token (JWT access token)")
+	globalEmail := globalFS.String("email", defaultEmail, "user email for CLI login (or NEXUS_USER_EMAIL)")
+	globalPassword := globalFS.String("password", defaultPassword, "user password for CLI login (or NEXUS_USER_PASSWORD)")
 	globalQuiet := globalFS.Bool("quiet", false, "suppress structured JSON logs on stderr")
 	globalWeb := globalFS.Bool("web", false, "launch the local zero-build Client Web UI portal")
 	globalAddr := globalFS.String("addr", ":8090", "listen address for -web mode (default: :8090)")
@@ -53,8 +58,10 @@ func main() {
 		os.Exit(2)
 	}
 
+	effectiveToken := firstNonEmpty(*globalClientToken, *globalToken)
+
 	if *globalWeb {
-		if err := runWeb(*globalAddr, *globalCoord, *globalToken, *globalVault, *globalQuiet); err != nil {
+		if err := runWeb(*globalAddr, *globalCoord, *globalVault, *globalQuiet); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
@@ -72,14 +79,18 @@ func main() {
 
 	var err error
 	switch subcmd {
+	case "register":
+		err = runRegister(subArgs, *globalCoord)
+	case "login":
+		err = runLogin(subArgs, *globalCoord)
 	case "upload":
-		err = runUpload(subArgs, *globalCoord, *globalToken, *globalQuiet)
+		err = runUpload(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
 	case "download":
-		err = runDownload(subArgs, *globalCoord, *globalToken, *globalQuiet)
+		err = runDownload(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
 	case "status":
-		err = runStatus(subArgs, *globalCoord, *globalQuiet)
+		err = runStatus(subArgs, *globalCoord, effectiveToken, *globalEmail, *globalPassword, *globalQuiet)
 	case "web":
-		err = runWebSubcommand(subArgs, *globalAddr, *globalCoord, *globalToken, *globalVault, *globalQuiet)
+		err = runWebSubcommand(subArgs, *globalAddr, *globalCoord, *globalVault, *globalQuiet)
 	case "-h", "--help", "help":
 		printUsage()
 		return
@@ -95,14 +106,77 @@ func main() {
 	}
 }
 
-func runUpload(args []string, defaultCoord, defaultToken string, defaultQuiet bool) error {
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func resolveCLIAuthToken(ctx context.Context, coordURL, explicitToken, email, password string) (string, error) {
+	if tok := strings.TrimSpace(explicitToken); tok != "" {
+		return tok, nil
+	}
+	if strings.TrimSpace(email) != "" && strings.TrimSpace(password) != "" {
+		coord := facade.NewHTTPCoordinatorClient(coordURL, 10*time.Second)
+		resp, err := coord.Login(ctx, email, password)
+		if err != nil {
+			return "", fmt.Errorf("cli login failed: %w", err)
+		}
+		return resp.AccessToken, nil
+	}
+	return "", nil
+}
+
+func runRegister(args []string, defaultCoord string) error {
+	fs := flag.NewFlagSet("register", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	email := fs.String("email", "", "email address (required)")
+	password := fs.String("password", "", "password, min 8 chars (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 10*time.Second)
+	resp, err := coord.Register(context.Background(), *email, *password)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Registered %s (role=%s)\nAccess Token: %s\n", resp.User.Email, resp.User.Role, resp.AccessToken)
+	return nil
+}
+
+func runLogin(args []string, defaultCoord string) error {
+	fs := flag.NewFlagSet("login", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	email := fs.String("email", "", "email address (required)")
+	password := fs.String("password", "", "password (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 10*time.Second)
+	resp, err := coord.Login(context.Background(), *email, *password)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Logged in as %s (role=%s)\nAccess Token: %s\n", resp.User.Email, resp.User.Role, resp.AccessToken)
+	return nil
+}
+
+func runUpload(args []string, defaultCoord, defaultToken, defaultEmail, defaultPassword string, defaultQuiet bool) error {
 	fs := flag.NewFlagSet("upload", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	filePath := fs.String("file", "", "path to file to encrypt and upload (required)")
 	pad := fs.Bool("pad", false, "enable PURBS fixed-size bucket padding (1 MiB / 5 MiB)")
 	chunkSize := fs.Int("chunk-size", facade.DefaultChunkSize, "plaintext chunk size in bytes")
 	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
-	token := fs.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	clientToken := fs.String("client-token", "", "JWT access token")
+	token := fs.String("token", "", "JWT access token")
+	email := fs.String("email", defaultEmail, "user email for login")
+	password := fs.String("password", defaultPassword, "user password for login")
 	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
 
 	if err := fs.Parse(args); err != nil {
@@ -112,13 +186,19 @@ func runUpload(args []string, defaultCoord, defaultToken string, defaultQuiet bo
 		return fmt.Errorf("-file is required (usage: client upload -file <path> [-pad])")
 	}
 
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	effectiveToken, err := resolveCLIAuthToken(ctx, *coordURL, firstNonEmpty(*clientToken, *token, defaultToken), *email, *password)
+	if err != nil {
+		return err
+	}
+
 	logger := newClientLogger(*quiet)
-	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second)
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second, facade.WithBearerToken(effectiveToken))
 	pusher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 5 * time.Second,
 		MaxRetries:     2,
 		InitialBackoff: 150 * time.Millisecond,
-		AuthToken:      *token,
+		AuthToken:      effectiveToken,
 	}, logger)
 	factory := nxcrypto.NewCryptoProviderFactory()
 
@@ -127,7 +207,6 @@ func runUpload(args []string, defaultCoord, defaultToken string, defaultQuiet bo
 		EnablePadding: *pad,
 	})
 
-	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
 	res, err := upFacade.Upload(ctx, *filePath)
 	if err != nil {
 		return err
@@ -149,13 +228,16 @@ func runUpload(args []string, defaultCoord, defaultToken string, defaultQuiet bo
 	return nil
 }
 
-func runDownload(args []string, defaultCoord, defaultToken string, defaultQuiet bool) error {
+func runDownload(args []string, defaultCoord, defaultToken, defaultEmail, defaultPassword string, defaultQuiet bool) error {
 	fs := flag.NewFlagSet("download", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	shareID := fs.String("id", "", "zero-knowledge share token or link (required)")
 	outDir := fs.String("out", ".", "output directory for the decrypted file")
 	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
-	token := fs.String("token", defaultToken, "shared Bearer token for Storage Nodes")
+	clientToken := fs.String("client-token", "", "JWT access token")
+	token := fs.String("token", "", "JWT access token")
+	email := fs.String("email", defaultEmail, "user email for login")
+	password := fs.String("password", defaultPassword, "user password for login")
 	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
 
 	if err := fs.Parse(args); err != nil {
@@ -165,19 +247,24 @@ func runDownload(args []string, defaultCoord, defaultToken string, defaultQuiet 
 		return fmt.Errorf("-id is required (usage: client download -id <shareToken> -out <dir>)")
 	}
 
+	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	effectiveToken, err := resolveCLIAuthToken(ctx, *coordURL, firstNonEmpty(*clientToken, *token, defaultToken), *email, *password)
+	if err != nil {
+		return err
+	}
+
 	logger := newClientLogger(*quiet)
-	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second)
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 15*time.Second, facade.WithBearerToken(effectiveToken))
 	fetcher := resilience.NewResilientChunkFetcher(resilience.Config{
 		AttemptTimeout: 2 * time.Second,
 		MaxRetries:     2,
 		InitialBackoff: 150 * time.Millisecond,
-		AuthToken:      *token,
+		AuthToken:      effectiveToken,
 	}, logger)
 	factory := nxcrypto.NewCryptoProviderFactory()
 
 	dlFacade := facade.NewDownloadFacade(factory, coord, fetcher, logger)
 
-	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
 	res, err := dlFacade.Download(ctx, *shareID, *outDir)
 	if err != nil {
 		return err
@@ -191,10 +278,13 @@ func runDownload(args []string, defaultCoord, defaultToken string, defaultQuiet 
 	return nil
 }
 
-func runStatus(args []string, defaultCoord string, defaultQuiet bool) error {
+func runStatus(args []string, defaultCoord, defaultToken, defaultEmail, defaultPassword string, defaultQuiet bool) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
+	token := fs.String("token", "", "admin JWT access token")
+	email := fs.String("email", defaultEmail, "admin email for login")
+	password := fs.String("password", defaultPassword, "admin password for login")
 	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
 
 	if err := fs.Parse(args); err != nil {
@@ -202,8 +292,13 @@ func runStatus(args []string, defaultCoord string, defaultQuiet bool) error {
 	}
 	_ = newClientLogger(*quiet)
 
-	coord := facade.NewHTTPCoordinatorClient(*coordURL, 10*time.Second)
 	ctx := observability.ContextWithTraceID(context.Background(), observability.NewTraceID())
+	effectiveToken, err := resolveCLIAuthToken(ctx, *coordURL, firstNonEmpty(*token, defaultToken), *email, *password)
+	if err != nil {
+		return err
+	}
+
+	coord := facade.NewHTTPCoordinatorClient(*coordURL, 10*time.Second, facade.WithBearerToken(effectiveToken))
 	st, err := coord.Status(ctx)
 	if err != nil {
 		return err
@@ -289,24 +384,23 @@ func humanBytes(b uint64) string {
 	}
 }
 
-func runWebSubcommand(args []string, defaultAddr, defaultCoord, defaultToken, defaultVault string, defaultQuiet bool) error {
+func runWebSubcommand(args []string, defaultAddr, defaultCoord, defaultVault string, defaultQuiet bool) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	addr := fs.String("addr", defaultAddr, "HTTP listen address for the Client Web UI")
 	coordURL := fs.String("coordinator", defaultCoord, "Coordinator base URL")
-	token := fs.String("token", defaultToken, "shared Bearer token for Storage Nodes")
 	vaultPath := fs.String("vault", defaultVault, "path to local client vault JSON (default: ~/.nexus/vault.json)")
 	quiet := fs.Bool("quiet", defaultQuiet, "suppress structured JSON logs on stderr")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return runWeb(*addr, *coordURL, *token, *vaultPath, *quiet)
+	return runWeb(*addr, *coordURL, *vaultPath, *quiet)
 }
 
 // [SADP: MVC / Presentation Layer & Zero-Knowledge Separation]
 // runWeb serves the local zero-build Client Web UI on the user's machine so plaintext
 // filenames, file contents, and encryption keys never touch the Coordinator.
-func runWeb(addr, coordURL, token, vaultPath string, quiet bool) error {
+func runWeb(addr, coordURL, vaultPath string, quiet bool) error {
 	logger := newClientLogger(quiet)
 	vaultStore, err := vault.NewStore(vaultPath)
 	if err != nil {
@@ -316,7 +410,6 @@ func runWeb(addr, coordURL, token, vaultPath string, quiet bool) error {
 	factory := nxcrypto.NewCryptoProviderFactory()
 	webSrv := clientweb.NewServer(clientweb.Config{
 		CoordinatorURL: coordURL,
-		NodeToken:      token,
 		ChunkSize:      facade.DefaultChunkSize,
 	}, factory, vaultStore, logger)
 
@@ -369,16 +462,20 @@ func printUsage() {
 
 Usage:
   client [global flags] <command> [command flags]
-  client -web [-addr :8090] [-coordinator URL] [-token TOK] [-vault PATH]
+  client -web [-addr :8090] [-coordinator URL] [-vault PATH]
 
 Commands:
-  upload    -file <path> [-pad] [-chunk-size 262144] [-coordinator URL] [-token TOK]
-  download  -id <shareToken> [-out <dir>] [-coordinator URL] [-token TOK]
-  status    [-coordinator URL]
-  web       [-addr :8090] [-coordinator URL] [-token TOK] [-vault PATH]
+  register  -email <email> -password <password> [-coordinator URL]
+  login     -email <email> -password <password> [-coordinator URL]
+  upload    -file <path> [-pad] [-chunk-size 262144] [-coordinator URL] [-token JWT | -email E -password P]
+  download  -id <shareToken> [-out <dir>] [-coordinator URL] [-token JWT | -email E -password P]
+  status    [-coordinator URL] [-token ADMIN_JWT | -email E -password P]
+  web       [-addr :8090] [-coordinator URL] [-vault PATH]
 
 Environment Variables:
-  NEXUS_COORDINATOR   Default Coordinator URL (default: http://localhost:8080)
-  NEXUS_NODE_TOKEN    Default shared Bearer token for Storage Nodes
+  NEXUS_COORDINATOR    Default Coordinator URL (default: http://localhost:8080)
+  NEXUS_AUTH_TOKEN     JWT access token for CLI commands
+  NEXUS_USER_EMAIL     Optional email for automatic CLI login
+  NEXUS_USER_PASSWORD  Optional password for automatic CLI login
 `)
 }
