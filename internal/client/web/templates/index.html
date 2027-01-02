@@ -3,222 +3,504 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="NEXUS Zero-Knowledge Post-Quantum Distributed Storage Client Portal" />
   <title>{{.Title}}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #070d19;
-      --surface: #10192b;
-      --surface-alt: #0c1424;
-      --border: #23324d;
+      --bg: #090c10;
+      --surface: #11161d;
+      --surface-raised: #161c25;
+      --surface-inset: #0b0f14;
+      --border: #212a36;
+      --border-strong: #2f3b4c;
       --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-bg: rgba(56, 189, 248, 0.14);
-      --green: #22c55e;
-      --green-bg: rgba(34, 197, 94, 0.14);
-      --red: #ef4444;
-      --red-bg: rgba(239, 68, 68, 0.14);
+      --text-secondary: #cbd5e1;
+      --muted: #8695a8;
+      --accent: #14b8a6;
+      --accent-hover: #2dd4bf;
+      --accent-soft: rgba(20, 184, 166, 0.14);
+      --info: #38bdf8;
+      --info-soft: rgba(56, 189, 248, 0.14);
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.14);
       --amber: #f59e0b;
-      --amber-bg: rgba(245, 158, 11, 0.16);
-      --purple: #a78bfa;
-      --purple-bg: rgba(167, 139, 250, 0.15);
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
+      --radius-sm: 6px;
+      --radius: 10px;
+      --radius-lg: 14px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
 
     * { box-sizing: border-box; }
 
-    body {
+    html, body {
       margin: 0;
-      padding: 22px;
+      padding: 0;
+      min-height: 100%;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-family: var(--font-sans);
+      font-size: 14px;
       line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
 
-    .app { max-width: 1240px; margin: 0 auto; }
+    body {
+      background-image: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(20, 184, 166, 0.08), transparent 60%);
+      padding: 24px 20px 40px;
+    }
 
-    header {
+    .app {
+      max-width: 1260px;
+      margin: 0 auto;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .nums { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+
+    /* ---- Auth Screen ---- */
+    .auth-shell {
+      max-width: 448px;
+      margin: 44px auto 0;
+    }
+
+    .auth-brand {
       display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
       align-items: center;
-      gap: 14px;
-      margin-bottom: 16px;
-    }
-
-    .brand h1 {
-      margin: 0;
-      font-size: 1.5rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
-    .brand p {
-      margin: 3px 0 0;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
-
-    .pill-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 6px 12px;
-      border-radius: 999px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      font-size: 0.78rem;
-      color: var(--muted);
-    }
-    .dot {
-      width: 8px; height: 8px; border-radius: 50%;
-      background: var(--green); box-shadow: 0 0 8px var(--green);
-    }
-    .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
-
-    .zk-strip {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--purple);
-      border-radius: 8px;
-      padding: 10px 14px;
-      font-size: 0.83rem;
-      color: var(--muted);
-      margin-bottom: 18px;
-    }
-    .zk-strip strong { color: var(--text); }
-
-    .nav-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 12px;
+      gap: 12px;
       margin-bottom: 20px;
     }
-    .nav-tab {
-      background: var(--surface);
-      color: var(--muted);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 16px;
-      font-size: 0.89rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .nav-tab:hover { color: var(--text); border-color: var(--accent); }
-    .nav-tab.active {
-      background: var(--accent-bg);
-      color: var(--accent);
-      border-color: var(--accent);
-    }
 
-    .panel { display: none; }
-    .panel.active { display: block; }
-
-    .grid-2 {
-      display: grid;
-      grid-template-columns: minmax(320px, 430px) 1fr;
-      gap: 18px;
-      align-items: start;
-    }
-    @media (max-width: 920px) {
-      .grid-2 { grid-template-columns: 1fr; }
-    }
-
-    .card-box {
-      background: var(--surface);
-      border: 1px solid var(--border);
+    .brand-mark {
+      width: 38px;
+      height: 38px;
       border-radius: 10px;
+      background: var(--surface-raised);
+      border: 1px solid var(--border-strong);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent-hover);
+      flex-shrink: 0;
+    }
+
+    .auth-brand-title {
+      font-size: 1.12rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+
+    .auth-brand-sub {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin: 2px 0 0;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
       overflow: hidden;
       margin-bottom: 18px;
     }
+
     .card-head {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
-      padding: 13px 18px;
-      background: var(--surface-alt);
+      padding: 14px 18px;
+      background: var(--surface-raised);
       border-bottom: 1px solid var(--border);
     }
-    .card-head h2 { margin: 0; font-size: 0.98rem; font-weight: 600; }
-    .card-body { padding: 18px; }
-    .muted { color: var(--muted); font-size: 0.82rem; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.82rem; }
 
-    .dropzone {
-      border: 2px dashed var(--border);
-      border-radius: 10px;
-      padding: 28px 18px;
-      text-align: center;
+    .card-head h2 {
+      margin: 0;
+      font-size: 0.94rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .card-body { padding: 20px; }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      margin-bottom: 18px;
+    }
+
+    .seg-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: 6px;
       cursor: pointer;
-      background: var(--surface-alt);
-      transition: all 0.15s ease;
-      margin-bottom: 14px;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
-    .dropzone:hover, .dropzone.dragover {
-      border-color: var(--accent);
-      background: rgba(56, 189, 248, 0.08);
-    }
-    .dropzone strong { display: block; margin-bottom: 4px; font-size: 0.95rem; }
 
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: var(--surface-raised);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .auth-error {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--red-soft);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fecaca;
+      font-size: 0.83rem;
+    }
+
+    .oauth-sep {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 18px 0 14px;
+      color: var(--muted);
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .oauth-sep::before,
+    .oauth-sep::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    .btn-google {
+      width: 100%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: var(--surface-raised);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+    .btn-google:hover {
+      background: #1c2430;
+      border-color: var(--accent);
+    }
+
+    .share-incoming {
+      margin-bottom: 16px;
+      padding: 16px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      display: none;
+    }
+    .share-incoming strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--accent-hover);
+      font-size: 0.92rem;
+    }
+
+    /* ---- Form Controls ---- */
     .field { margin-bottom: 14px; }
-    .field label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 5px; }
-    .field input[type="text"],
+    .field label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    input[type="text"],
+    input[type="email"],
+    input[type="password"],
     select {
       width: 100%;
-      background: var(--bg);
+      background: var(--surface-inset);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 9px 12px;
-      font-size: 0.87rem;
-    }
-
-    .check-row {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 10px 12px;
       border-radius: 8px;
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      margin-bottom: 16px;
-      cursor: pointer;
+      padding: 9px 12px;
+      font-family: inherit;
+      font-size: 0.86rem;
+      transition: border-color 0.15s ease, background 0.15s ease;
     }
-    .check-row input { margin-top: 3px; }
-    .check-row span { font-size: 0.85rem; }
-    .check-row small { display: block; color: var(--muted); font-size: 0.77rem; }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+      background: #0e141b;
+    }
 
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: 7px;
       background: var(--accent);
-      color: #04101d;
-      border: none;
+      color: #041313;
+      border: 1px solid transparent;
       border-radius: 8px;
-      padding: 10px 16px;
-      font-size: 0.9rem;
-      font-weight: 700;
+      padding: 9px 15px;
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
       cursor: pointer;
       text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+      white-space: nowrap;
     }
+    .btn:hover { background: var(--accent-hover); }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-block { width: 100%; }
-    .btn-ghost {
-      background: var(--surface-alt);
+
+    .btn-secondary {
+      background: var(--surface-raised);
       color: var(--text);
-      border: 1px solid var(--border);
-      padding: 6px 11px;
+      border: 1px solid var(--border-strong);
+      padding: 7px 12px;
       font-size: 0.8rem;
-      font-weight: 600;
+      font-weight: 500;
     }
-    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-secondary:hover {
+      background: #1d2531;
+      border-color: var(--accent);
+      color: var(--accent-hover);
+    }
+
+    .btn-danger {
+      background: transparent;
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      padding: 7px 12px;
+      font-size: 0.8rem;
+      font-weight: 500;
+    }
+    .btn-danger:hover {
+      background: var(--red-soft);
+      border-color: var(--red);
+      color: #fee2e2;
+    }
+
+    /* ---- Portal Header ---- */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      margin-bottom: 14px;
+    }
+
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .topbar-brand h1 {
+      margin: 0;
+      font-size: 1.18rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .topbar-brand p {
+      margin: 2px 0 0;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .topbar-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      font-size: 0.77rem;
+      color: var(--text-secondary);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      flex-shrink: 0;
+    }
+    .status-dot.err { background: var(--red); }
+
+    .zk-note {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 16px;
+    }
+    .zk-note strong { color: var(--text-secondary); }
+
+    /* ---- Navigation Tabs ---- */
+    .nav-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 18px;
+    }
+
+    .nav-tab {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 8px 14px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .nav-tab:hover { color: var(--text); background: var(--surface-raised); }
+    .nav-tab.active {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      border-color: rgba(20, 184, 166, 0.35);
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* ---- Layout Grids ---- */
+    .grid-upload {
+      display: grid;
+      grid-template-columns: minmax(320px, 430px) 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .grid-upload { grid-template-columns: 1fr; }
+    }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 18px;
+    }
+    .stat-label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .stat-val {
+      font-size: 1.6rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-sub { font-size: 0.77rem; color: var(--muted); margin-top: 4px; }
+
+    /* ---- Dropzone & Pipeline ---- */
+    .dropzone {
+      border: 1.5px dashed var(--border-strong);
+      border-radius: var(--radius);
+      padding: 26px 18px;
+      text-align: center;
+      cursor: pointer;
+      background: var(--surface-inset);
+      transition: border-color 0.15s ease, background 0.15s ease;
+      margin-bottom: 16px;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(20, 184, 166, 0.06);
+    }
+    .dropzone-icon {
+      color: var(--accent-hover);
+      margin-bottom: 8px;
+    }
+    .dropzone strong { display: block; font-size: 0.92rem; margin-bottom: 3px; }
+
+    .check-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 13px;
+      border-radius: 8px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+      cursor: pointer;
+    }
+    .check-card input { margin-top: 3px; accent-color: var(--accent); }
+    .check-card strong { font-size: 0.84rem; display: block; }
+    .check-card small { color: var(--muted); font-size: 0.76rem; }
 
     .pipeline-list { list-style: none; padding: 0; margin: 0; }
     .pipe-step {
@@ -226,198 +508,206 @@
       grid-template-columns: 28px 1fr auto;
       gap: 12px;
       align-items: start;
-      padding: 11px 14px;
-      border-bottom: 1px solid rgba(35, 50, 77, 0.55);
+      padding: 11px 16px;
+      border-bottom: 1px solid rgba(33, 42, 54, 0.75);
     }
     .pipe-step:last-child { border-bottom: none; }
     .step-num {
-      width: 26px; height: 26px;
-      border-radius: 50%;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 0.76rem; font-weight: 700;
-      background: var(--surface-alt);
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.74rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      background: var(--surface-inset);
       border: 1px solid var(--border);
       color: var(--muted);
     }
-    .pipe-step.done .step-num { background: var(--green-bg); border-color: var(--green); color: var(--green); }
-    .pipe-step.running .step-num { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
-    .pipe-step.skipped .step-num { background: rgba(148,163,184,0.12); color: var(--muted); }
-    .pipe-step.error .step-num { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+    .pipe-step.done .step-num { background: var(--green-soft); border-color: rgba(16, 185, 129, 0.45); color: var(--green); }
+    .pipe-step.running .step-num { background: var(--info-soft); border-color: rgba(56, 189, 248, 0.45); color: var(--info); }
+    .pipe-step.error .step-num { background: var(--red-soft); border-color: rgba(239, 68, 68, 0.45); color: var(--red); }
 
-    .step-title { font-weight: 600; font-size: 0.88rem; }
-    .step-summary { font-size: 0.8rem; color: var(--muted); margin-top: 2px; word-break: break-word; }
+    .step-title { font-weight: 600; font-size: 0.85rem; }
+    .step-summary { font-size: 0.79rem; color: var(--muted); margin-top: 2px; word-break: break-word; }
 
+    /* ---- Badges ---- */
     .badge {
-      display: inline-block;
-      padding: 3px 9px;
-      border-radius: 999px;
-      font-size: 0.72rem;
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.7rem;
       font-weight: 600;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.04em;
       white-space: nowrap;
+      text-transform: uppercase;
     }
-    .b-pending { color: var(--muted); background: rgba(148, 163, 184, 0.14); }
-    .b-running { color: var(--accent); background: var(--accent-bg); }
-    .b-done, .b-ok { color: var(--green); background: var(--green-bg); }
-    .b-skipped { color: var(--muted); background: rgba(148, 163, 184, 0.16); }
-    .b-error { color: var(--red); background: var(--red-bg); }
-    .b-warn { color: var(--amber); background: var(--amber-bg); }
-    .b-purple { color: var(--purple); background: var(--purple-bg); }
+    .b-pending { color: var(--muted); background: rgba(134, 149, 168, 0.14); }
+    .b-running { color: var(--info); background: var(--info-soft); }
+    .b-done, .b-ok { color: var(--green); background: var(--green-soft); }
+    .b-skipped { color: var(--muted); background: rgba(134, 149, 168, 0.12); }
+    .b-error { color: var(--red); background: var(--red-soft); }
+    .b-warn { color: var(--amber); background: var(--amber-soft); }
+    .b-teal { color: var(--accent-hover); background: var(--accent-soft); }
 
+    /* ---- Result Box ---- */
     .result-box {
       margin-top: 14px;
       padding: 14px;
-      border-radius: 8px;
-      background: var(--green-bg);
-      border: 1px solid rgba(34, 197, 94, 0.45);
+      border-radius: var(--radius);
+      background: var(--green-soft);
+      border: 1px solid rgba(16, 185, 129, 0.38);
       display: none;
     }
     .result-box.err {
-      background: var(--red-bg);
-      border-color: rgba(239, 68, 68, 0.45);
+      background: var(--red-soft);
+      border-color: rgba(239, 68, 68, 0.42);
     }
+
     .token-row {
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
-      margin-top: 8px;
+      margin-top: 10px;
       align-items: center;
     }
     .token-row input {
       flex: 1;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 10px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.8rem;
+      min-width: 180px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
     }
 
-    .stat-cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 14px;
-      margin-bottom: 18px;
-    }
-    .stat-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 15px 18px;
-    }
-    .stat-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-    .stat-val { font-size: 1.65rem; font-weight: 700; margin-top: 4px; }
-    .stat-sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
-
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th {
-      text-align: left;
-      padding: 10px 14px;
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--muted);
-      border-bottom: 1px solid var(--border);
-      white-space: nowrap;
-    }
-    td {
-      padding: 10px 14px;
-      border-bottom: 1px solid rgba(35, 50, 77, 0.55);
-      vertical-align: middle;
-    }
-    tr:last-child td { border-bottom: none; }
-    tbody tr.clickable { cursor: pointer; }
-    tbody tr.clickable:hover { background: rgba(56, 189, 248, 0.07); }
-    .empty-row td { text-align: center; color: var(--muted); padding: 24px; font-style: italic; }
-
+    /* ---- Toolbars & Tables ---- */
     .toolbar {
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
       align-items: center;
       padding: 12px 16px;
-      background: var(--surface-alt);
+      background: var(--surface-inset);
       border-bottom: 1px solid var(--border);
     }
-    .toolbar input[type="text"] {
-      flex: 1;
-      min-width: 200px;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 7px 11px;
-      font-size: 0.84rem;
-    }
-    .toolbar select { width: auto; padding: 7px 11px; font-size: 0.84rem; }
+    .toolbar input[type="text"] { flex: 1; min-width: 210px; }
+    .toolbar select { width: auto; min-width: 135px; }
 
     .toggle-pill {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 6px 12px;
-      border-radius: 7px;
+      padding: 7px 11px;
+      border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--bg);
-      font-size: 0.82rem;
+      background: var(--surface);
+      font-size: 0.8rem;
       cursor: pointer;
+      user-select: none;
     }
-    .toggle-pill.active { border-color: var(--red); background: var(--red-bg); color: #fecaca; }
-
-    .node-pills { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
-    .node-pill {
-      display: inline-flex; align-items: center; gap: 7px;
-      background: var(--surface-alt); color: var(--text);
-      border: 1px solid var(--border); border-radius: 8px;
-      padding: 7px 12px; font-size: 0.84rem; cursor: pointer;
+    .toggle-pill input { accent-color: var(--red); }
+    .toggle-pill.active {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: var(--red-soft);
+      color: #fecaca;
     }
-    .node-pill.selected { border-color: var(--accent); background: var(--accent-bg); }
 
-    .trace-link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th {
+      text-align: left;
+      padding: 10px 14px;
+      font-size: 0.71rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-inset);
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(33, 42, 54, 0.7);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+    .empty-row td { text-align: center; color: var(--muted); padding: 26px; font-style: italic; }
+
+    /* ---- Node Selector Grid ---- */
+    .node-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 10px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .node-card {
+      text-align: left;
+      background: var(--surface-inset);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px 13px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .node-card:hover { border-color: var(--border-strong); background: #0f151d; }
+    .node-card.selected { border-color: var(--accent); background: rgba(20, 184, 166, 0.07); }
+    .node-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .node-card-id {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+    }
+    .node-card-addr {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-bottom: 6px;
+    }
+    .node-card-stats {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .trace-link {
+      color: var(--info);
+      cursor: pointer;
+      text-decoration: underline dotted;
+    }
 
     iframe.coord-frame {
       width: 100%;
       min-height: 760px;
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: var(--radius);
       background: var(--bg);
     }
 
-    .auth-wrap {
-      max-width: 440px;
-      margin: 48px auto;
-    }
-    .auth-tabs {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin-bottom: 16px;
-    }
-    .auth-error {
-      display: none;
-      margin-bottom: 12px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: var(--red-bg);
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      color: #fecaca;
-      font-size: 0.84rem;
-    }
-    .field input[type="email"],
-    .field input[type="password"] {
-      width: 100%;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 9px 12px;
-      font-size: 0.87rem;
-    }
+    .actions-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
+    /* ---- Admin Role Gating ---- */
     .admin-only { display: none; }
     body.is-admin .admin-only { display: inline-flex; }
     body.is-admin .nav-tab.admin-only { display: inline-block; }
 
+    /* ---- Toast ---- */
     .toast {
       position: fixed;
       right: 22px;
@@ -425,49 +715,52 @@
       z-index: 9999;
       padding: 10px 16px;
       border-radius: 8px;
-      background: var(--surface);
+      background: var(--surface-raised);
       border: 1px solid var(--green);
       color: var(--text);
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 600;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      box-shadow: var(--shadow);
       display: none;
     }
-    .toast.err { border-color: var(--red); background: #261019; color: #fecaca; }
+    .toast.err { border-color: var(--red); background: #231217; color: #fecaca; }
     .toast.show { display: block; }
-
-    .share-incoming {
-      margin-bottom: 16px;
-      padding: 14px;
-      border-radius: 10px;
-      background: var(--accent-bg);
-      border: 1px solid var(--accent);
-      display: none;
-    }
-    .share-incoming strong { display: block; margin-bottom: 4px; }
   </style>
 </head>
 <body data-coordinator-url="{{.CoordinatorURL}}">
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <!-- AUTH VIEW (Login / Register) -->
-  <div id="auth-view" class="auth-wrap" style="display:none;">
+  <!-- AUTH VIEW (Login / Register + Always-Visible Google OAuth 2.0 PKCE) -->
+  <main id="auth-view" class="auth-shell" style="display:none;">
+    <div class="auth-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+      </div>
+      <div>
+        <h1 class="auth-brand-title">NEXUS Zero-Knowledge Storage</h1>
+        <p class="auth-brand-sub">Post-Quantum Hybrid Encryption &middot; Zero-Trust RBAC</p>
+      </div>
+    </div>
+
     <div id="share-incoming" class="share-incoming">
       <strong>Zero-Knowledge Shared File Detected</strong>
-      <div class="muted" style="margin-bottom:10px;">This link contains a revocable share grant plus local decryption secrets. Decrypt and download directly without signing in:</div>
+      <div class="muted" style="margin-bottom:12px;">This link carries a revocable share grant plus local decryption secrets. Verify and download directly without signing in:</div>
       <button type="button" class="btn btn-block" id="share-incoming-btn">Decrypt &amp; Download Shared File</button>
     </div>
-    <div class="card-box">
+
+    <div class="card">
       <div class="card-head">
         <h2>NEXUS Zero-Knowledge Sign In</h2>
-        <span class="muted">JWT + Argon2id</span>
+        <span class="badge b-teal">JWT &middot; Argon2id</span>
       </div>
       <div class="card-body">
-        <div class="auth-tabs">
-          <button type="button" class="nav-tab active" id="auth-mode-login">Sign In</button>
-          <button type="button" class="nav-tab" id="auth-mode-register">Create Account</button>
+        <div class="segmented" role="tablist">
+          <button type="button" class="seg-btn active" id="auth-mode-login">Sign In</button>
+          <button type="button" class="seg-btn" id="auth-mode-register">Create Account</button>
         </div>
-        <div class="auth-error" id="auth-error"></div>
+
+        <div class="auth-error" id="auth-error" role="alert"></div>
+
         <form id="auth-form">
           <div class="field">
             <label for="auth-email">Email</label>
@@ -479,33 +772,51 @@
           </div>
           <button type="submit" class="btn btn-block" id="auth-submit-btn">Sign In</button>
         </form>
-        <div id="oauth-divider" style="display:none;margin-top:14px;text-align:center;">
-          <a href="/auth/google/login" class="btn btn-ghost btn-block" style="width:100%;">Continue with Google (OAuth 2.0 + PKCE)</a>
+
+        <div id="oauth-divider">
+          <div class="oauth-sep"><span>or continue with</span></div>
+          <a href="/auth/google/login" id="google-oauth-btn" class="btn-google">
+            <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+            </svg>
+            <span>Continue with Google (OAuth 2.0 + PKCE)</span>
+          </a>
         </div>
-        <p class="muted" style="margin-top:14px;font-size:0.78rem;">
+
+        <p class="muted" style="margin:16px 0 0;font-size:0.77rem;">
           All encryption (ML-KEM-768 + X25519 &middot; XChaCha20-Poly1305 STREAM) happens locally. Each account can only access its own files.
         </p>
       </div>
     </div>
-  </div>
+  </main>
 
-  <!-- MAIN PORTAL VIEW (shown only after /auth/me succeeds) -->
+  <!-- MAIN PORTAL VIEW (shown after /auth/me succeeds) -->
   <div class="app" id="portal-view" style="display:none;">
-    <header>
-      <div class="brand">
-        <h1>NEXUS Zero-Knowledge Client Portal</h1>
-        <p>Local Post-Quantum Encryption (ML-KEM-768 + X25519 &middot; XChaCha20-Poly1305 STREAM &middot; Ed25519) &middot; Coordinator <span class="mono">{{.CoordinatorURL}}</span></p>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        </div>
+        <div>
+          <h1>NEXUS Zero-Knowledge Client Portal</h1>
+          <p>ML-KEM-768 + X25519 &middot; XChaCha20-Poly1305 STREAM &middot; Ed25519 &middot; Coordinator <span class="mono">{{.CoordinatorURL}}</span></p>
+        </div>
       </div>
-      <div class="pill-group">
-        <div class="pill admin-only"><span class="dot" id="cluster-dot"></span><span id="cluster-pill-text">Checking cluster&hellip;</span></div>
-        <div class="pill mono" title="Client-side vault index">Vault: {{.VaultPath}}</div>
-        <div class="pill" id="user-pill"><span id="user-email" class="mono">&mdash;</span><span class="badge b-purple" id="user-role">USER</span></div>
-        <button type="button" class="btn btn-ghost" id="logout-btn">Sign Out</button>
+
+      <div class="topbar-meta">
+        <div class="chip admin-only"><span class="status-dot" id="cluster-dot"></span><span id="cluster-pill-text">Checking cluster&hellip;</span></div>
+        <div class="chip mono" title="Client-side vault index">Vault: {{.VaultPath}}</div>
+        <div class="chip" id="user-pill"><span id="user-email" class="mono">&mdash;</span><span class="badge b-teal" id="user-role">USER</span></div>
+        <button type="button" class="btn btn-secondary" id="logout-btn">Sign Out</button>
       </div>
     </header>
 
-    <div class="zk-strip">
-      <strong>Zero-Knowledge Boundary:</strong> Plaintext files, custom display names, and <span class="mono">nexus1.&lt;token&gt;</span> keys stay strictly on this local client. The Coordinator only receives blinded <span class="mono">H(ID)</span> hashes and opaque ciphertext placement maps.
+    <div class="zk-note">
+      <strong>Zero-Knowledge Boundary:</strong>
+      <span>Plaintext files, custom display names, and <span class="mono">nexus1.&lt;token&gt;</span> keys stay strictly on this local client. The Coordinator only stores blinded <span class="mono">H(ID)</span> hashes and opaque chunk placement maps.</span>
     </div>
 
     <nav class="nav-tabs" role="tablist">
@@ -517,15 +828,18 @@
 
     <!-- TAB 1: UPLOAD & LIVE SSE SECURITY PIPELINE -->
     <section id="panel-upload" class="panel active">
-      <div class="grid-2">
-        <div class="card-box">
+      <div class="grid-upload">
+        <div class="card">
           <div class="card-head">
             <h2>Encrypt &amp; Upload File</h2>
-            <span class="muted">Client-side only</span>
+            <span class="badge b-teal">Client-Side Only</span>
           </div>
           <div class="card-body">
             <form id="upload-form">
               <div class="dropzone" id="dropzone">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </div>
                 <strong id="dropzone-label">Drop a file here or click to choose</strong>
                 <span class="muted" id="dropzone-sub">Encrypted locally before leaving your machine</span>
                 <input type="file" id="file-input" style="display:none;" />
@@ -536,7 +850,7 @@
                 <input type="text" id="custom-name" placeholder="e.g. Q4 Confidential Architecture Spec" />
               </div>
 
-              <label class="check-row">
+              <label class="check-card">
                 <input type="checkbox" id="pad-toggle" />
                 <span>
                   <strong>Enable PURBS Fixed-Size Bucket Padding (1 MiB / 5 MiB)</strong>
@@ -551,26 +865,26 @@
           </div>
         </div>
 
-        <div class="card-box">
+        <div class="card">
           <div class="card-head">
             <h2>Live Zero-Knowledge Security Pipeline (SSE)</h2>
-            <span class="muted" id="pipeline-status">Ready</span>
+            <span class="muted nums" id="pipeline-status">Ready &middot; 0 / 9 stages</span>
           </div>
           <ul class="pipeline-list" id="pipeline-list"></ul>
         </div>
       </div>
     </section>
 
-    <!-- TAB 2: MY FILES (LOCAL VAULT) -->
+    <!-- TAB 2: MY FILES (LOCAL VAULT & ZERO-KNOWLEDGE SHARING) -->
     <section id="panel-files" class="panel">
-      <div class="card-box">
+      <div class="card">
         <div class="card-head">
           <h2>Local Vault Files</h2>
-          <button type="button" class="btn btn-ghost" id="refresh-vault-btn">Refresh Vault</button>
+          <button type="button" class="btn btn-secondary" id="refresh-vault-btn">Refresh Vault</button>
         </div>
         <div class="toolbar">
           <input type="text" id="direct-token-input" placeholder="Paste any nxs1.<shareToken> or your own nexus1.<token> to verify &amp; download..." />
-          <button type="button" class="btn btn-ghost" id="direct-token-btn">Verify &amp; Download Token</button>
+          <button type="button" class="btn btn-secondary" id="direct-token-btn">Verify &amp; Download Token</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -591,17 +905,17 @@
         </div>
       </div>
 
-      <!-- Zero-Knowledge Share Management Panel -->
-      <div class="card-box" id="share-panel" style="display:none;">
+      <!-- Zero-Knowledge Share Drawer -->
+      <div class="card" id="share-panel" style="display:none;">
         <div class="card-head">
           <h2 id="share-panel-title">Zero-Knowledge File Sharing</h2>
-          <button type="button" class="btn btn-ghost" id="share-panel-close">Close</button>
+          <button type="button" class="btn btn-secondary" id="share-panel-close">Close</button>
         </div>
         <div class="card-body">
           <p class="muted" style="margin-top:0;">
-            Generate a revocable <span class="mono">nxs1.&lt;shareId&gt;.&lt;secret&gt;.&lt;zkKey&gt;</span> token for this file. The Coordinator stores only <span class="mono">SHA-256(secret)</span> and never sees decryption keys or filenames.
+            Generate a revocable <span class="mono">nxs1.&lt;shareId&gt;.&lt;secret&gt;.&lt;zkKey&gt;</span> token for this file. The Coordinator stores only <span class="mono">SHA-256(secret)</span> and never observes decryption keys or filenames.
           </p>
-          <div class="toolbar" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:14px;">
+          <div class="toolbar" style="border:1px solid var(--border);border-radius:8px;margin-bottom:14px;">
             <label for="share-ttl-select" class="muted">Expiry:</label>
             <select id="share-ttl-select">
               <option value="0">Never expires</option>
@@ -616,8 +930,8 @@
             <div><strong>Share Token Generated</strong> <span class="muted" id="share-created-meta"></span></div>
             <div class="token-row">
               <input type="text" readonly id="share-created-token" />
-              <button type="button" class="btn btn-ghost" id="share-copy-token-btn">Copy Share Token</button>
-              <button type="button" class="btn btn-ghost" id="share-copy-link-btn">Copy Share Link</button>
+              <button type="button" class="btn btn-secondary" id="share-copy-token-btn">Copy Share Token</button>
+              <button type="button" class="btn btn-secondary" id="share-copy-link-btn">Copy Share Link</button>
             </div>
           </div>
 
@@ -641,20 +955,21 @@
       </div>
     </section>
 
-    <!-- TAB 3: NODE REVIEW DASHBOARD -->
+    <!-- TAB 3: NODE REVIEW DASHBOARD (ADMIN ONLY) -->
     <section id="panel-nodes" class="panel">
-      <div class="card-box">
+      <div class="card">
         <div class="card-head">
           <h2>Coordinator Node Review &amp; Opaque Chunk Inspector</h2>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <button type="button" class="btn btn-ghost" id="nodes-mode-integrated">Integrated View</button>
-            <button type="button" class="btn btn-ghost" id="nodes-mode-embed">Embedded Coordinator /dashboard</button>
+          <div class="actions-row">
+            <button type="button" class="btn btn-secondary" id="run-gc-btn">Run Orphan GC</button>
+            <button type="button" class="btn btn-secondary" id="nodes-mode-integrated">Integrated View</button>
+            <button type="button" class="btn btn-secondary" id="nodes-mode-embed">Embedded Coordinator /dashboard</button>
           </div>
         </div>
       </div>
 
       <div id="nodes-integrated-view">
-        <div class="stat-cards">
+        <div class="stat-grid">
           <div class="stat-card">
             <div class="stat-label">Online Nodes</div>
             <div class="stat-val" style="color:var(--green);" id="nr-online">&mdash;</div>
@@ -663,26 +978,26 @@
           <div class="stat-card">
             <div class="stat-label">Offline Nodes</div>
             <div class="stat-val" id="nr-offline">&mdash;</div>
-            <div class="stat-sub">Heartbeat monitor</div>
+            <div class="stat-sub">Heartbeat timeout monitor</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">Blinded Files</div>
             <div class="stat-val" id="nr-files">&mdash;</div>
-            <div class="stat-sub" id="nr-cache">Cache: 0 hits / 0 misses</div>
+            <div class="stat-sub" id="nr-cache">Proxy cache: 0 hits / 0 misses</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">Active Strategy</div>
-            <div class="stat-val" style="color:var(--purple);" id="nr-strategy">&mdash;</div>
+            <div class="stat-val" style="color:var(--accent-hover);" id="nr-strategy">&mdash;</div>
             <div class="stat-sub" id="nr-bounds">Replicas: &mdash;</div>
           </div>
         </div>
 
-        <div class="card-box">
+        <div class="card">
           <div class="card-head">
-            <h2>Storage Nodes (Click to Inspect Opaque SHA-256 Chunk Hashes)</h2>
-            <span class="muted" id="nr-nodes-meta">&mdash;</span>
+            <h2>Storage Nodes (Local &amp; Remote Tailscale Workers)</h2>
+            <span class="muted nums" id="nr-nodes-meta">&mdash;</span>
           </div>
-          <div class="node-pills" id="nr-node-pills"></div>
+          <div class="node-grid" id="nr-node-pills"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -691,16 +1006,17 @@
                   <th>Index</th>
                   <th>Ciphertext Size</th>
                   <th>Blinded File H(ID)</th>
+                  <th>Copy</th>
                 </tr>
               </thead>
               <tbody id="nr-chunks-tbody">
-                <tr class="empty-row"><td colspan="4">Select a Storage Node above to inspect its opaque chunks.</td></tr>
+                <tr class="empty-row"><td colspan="5">Select a Storage Node above to inspect its opaque chunks.</td></tr>
               </tbody>
             </table>
           </div>
         </div>
 
-        <div class="card-box">
+        <div class="card">
           <div class="card-head">
             <h2>Blinded Files &amp; Replica Health (Coordinator View)</h2>
             <span class="muted">Zero plaintext filenames</span>
@@ -729,9 +1045,9 @@
       </div>
     </section>
 
-    <!-- TAB 4: LOG ANALYTICS -->
+    <!-- TAB 4: LOG ANALYTICS (ADMIN ONLY) -->
     <section id="panel-logs" class="panel">
-      <div class="stat-cards">
+      <div class="stat-grid">
         <div class="stat-card">
           <div class="stat-label">Total Logged Events</div>
           <div class="stat-val" id="la-total">0</div>
@@ -749,12 +1065,12 @@
         </div>
         <div class="stat-card">
           <div class="stat-label">Avg Latency</div>
-          <div class="stat-val" style="color:var(--accent);" id="la-latency">0 ms</div>
+          <div class="stat-val" style="color:var(--info);" id="la-latency">0 ms</div>
           <div class="stat-sub">HTTP request average</div>
         </div>
       </div>
 
-      <div class="card-box">
+      <div class="card">
         <div class="toolbar">
           <input type="text" id="la-q" placeholder="Search traceId, fileId, path, or message..." />
           <input type="text" id="la-trace" placeholder="Filter traceId..." style="max-width:220px;" />
@@ -768,7 +1084,7 @@
             <input type="checkbox" id="la-failed" />
             <span>Failed Requests Only</span>
           </label>
-          <button type="button" class="btn btn-ghost" id="la-reset">Reset</button>
+          <button type="button" class="btn btn-secondary" id="la-reset">Reset</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -796,15 +1112,15 @@
   <script>
     (function () {
       const STAGES = [
-        { id: "metadata_scrub", label: "1. Metadata Scrub", desc: "Strip EXIF / PNG metadata locally" },
-        { id: "chunking",       label: "2. File Chunking",  desc: "Split plaintext into fixed-size chunks" },
+        { id: "metadata_scrub", label: "1. Metadata Scrub",    desc: "Strip EXIF / PNG metadata locally" },
+        { id: "chunking",       label: "2. File Chunking",     desc: "Split plaintext into fixed-size chunks" },
         { id: "pqc_keygen",     label: "3. Hybrid PQC Keygen", desc: "ML-KEM-768 + X25519 key encapsulation" },
-        { id: "stream_encrypt", label: "4. STREAM Encrypt", desc: "XChaCha20-Poly1305 sequential nonces + 0x01 final flag" },
-        { id: "purbs_pad",      label: "5. PURBS Padding",  desc: "Optional 1 MiB / 5 MiB fixed-size bucket padding" },
-        { id: "manifest_sign",  label: "6. Manifest Sign",  desc: "Build immutable manifest & sign with Ed25519" },
-        { id: "allocate",       label: "7. Allocate Nodes", desc: "Request healthy target Storage Nodes from Coordinator" },
-        { id: "upload_chunks",  label: "8. Upload Chunks",  desc: "Direct HTTP PUT to Storage Nodes (bypassing Coordinator)" },
-        { id: "commit",         label: "9. Blinded Commit", desc: "Save blinded H(ID) + signed manifest to Coordinator" }
+        { id: "stream_encrypt", label: "4. STREAM Encrypt",    desc: "XChaCha20-Poly1305 sequential nonces + 0x01 final flag" },
+        { id: "purbs_pad",      label: "5. PURBS Padding",     desc: "Optional 1 MiB / 5 MiB fixed-size bucket padding" },
+        { id: "manifest_sign",  label: "6. Manifest Sign",     desc: "Build immutable manifest & sign with Ed25519" },
+        { id: "allocate",       label: "7. Allocate Nodes",    desc: "Request healthy target Storage Nodes from Coordinator" },
+        { id: "upload_chunks",  label: "8. Upload Chunks",     desc: "Direct HTTP PUT to Storage Nodes (bypassing Coordinator)" },
+        { id: "commit",         label: "9. Blinded Commit",    desc: "Save blinded H(ID) + signed manifest to Coordinator" }
       ];
 
       let activeTab = "upload";
@@ -817,6 +1133,7 @@
       let activeShareFile = null;
       let toastTimer = null;
       let incomingShareToken = "";
+      let completedStages = new Set();
 
       function esc(s) {
         return String(s == null ? "" : s)
@@ -832,7 +1149,7 @@
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(function () {
           el.classList.remove("show");
-        }, 2600);
+        }, 2800);
       }
 
       // Plain-HTTP-safe clipboard helper: uses navigator.clipboard in secure contexts (HTTPS/localhost)
@@ -898,6 +1215,20 @@
         }
       }
 
+      function consumeOAuthErrorParam() {
+        const qp = new URLSearchParams(window.location.search);
+        const oauthErr = (qp.get("oauth_error") || "").trim();
+        if (!oauthErr) return "";
+        qp.delete("oauth_error");
+        const cleanQuery = qp.toString();
+        const cleanURL = window.location.pathname + (cleanQuery ? "?" + cleanQuery : "") + (window.location.hash || "");
+        try { window.history.replaceState({}, document.title, cleanURL); } catch (_) {}
+        if (oauthErr === "access_denied") {
+          return "Google sign-in was cancelled. You can sign in below or try again.";
+        }
+        return "Google sign-in did not complete (" + oauthErr + "). Please try again.";
+      }
+
       function parseFilenameFromDisposition(headerVal) {
         if (!headerVal) return "nexus-download.bin";
         const mStar = /filename\*=UTF-8''([^;]+)/i.exec(headerVal);
@@ -956,6 +1287,11 @@
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         document.getElementById("portal-view").style.display = "none";
         document.getElementById("auth-view").style.display = "block";
+        const oauthBox = document.getElementById("oauth-divider");
+        if (oauthBox) oauthBox.style.display = "block";
+        const submitBtn = document.getElementById("auth-submit-btn");
+        if (submitBtn) submitBtn.disabled = false;
+
         const errBox = document.getElementById("auth-error");
         if (message) {
           errBox.textContent = message;
@@ -972,7 +1308,7 @@
         document.getElementById("user-email").textContent = user.email || "";
         const roleEl = document.getElementById("user-role");
         roleEl.textContent = (user.role || "user").toUpperCase();
-        roleEl.className = "badge " + (isAdmin ? "b-warn" : "b-purple");
+        roleEl.className = "badge " + (isAdmin ? "b-warn" : "b-teal");
 
         document.getElementById("auth-view").style.display = "none";
         document.getElementById("portal-view").style.display = "block";
@@ -1005,7 +1341,7 @@
         return resp;
       }
 
-      async function bootstrapSession() {
+      async function bootstrapSession(pendingMessage) {
         try {
           let resp = await fetch("/auth/me", { cache: "no-store", credentials: "same-origin" });
           if (resp.status === 401) {
@@ -1015,16 +1351,13 @@
             }
           }
           if (!resp.ok) {
-            showAuthView("");
+            showAuthView(pendingMessage || "");
             return;
           }
           const me = await resp.json();
-          if (me.oauthEnabled) {
-            document.getElementById("oauth-divider").style.display = "block";
-          }
           showPortalView(me);
         } catch (_) {
-          showAuthView("");
+          showAuthView(pendingMessage || "");
         }
       }
 
@@ -1046,7 +1379,9 @@
       document.getElementById("auth-form").addEventListener("submit", async function (e) {
         e.preventDefault();
         const errBox = document.getElementById("auth-error");
+        const submitBtn = document.getElementById("auth-submit-btn");
         errBox.style.display = "none";
+        submitBtn.disabled = true;
         const email = document.getElementById("auth-email").value.trim();
         const password = document.getElementById("auth-password").value;
         const endpoint = authMode === "register" ? "/auth/register" : "/auth/login";
@@ -1064,13 +1399,12 @@
             return;
           }
           document.getElementById("auth-password").value = "";
-          if (data.oauthEnabled) {
-            document.getElementById("oauth-divider").style.display = "block";
-          }
           showPortalView(data.user || { email: email, role: "user" });
         } catch (err) {
           errBox.textContent = "Network error: " + err.message;
           errBox.style.display = "block";
+        } finally {
+          submitBtn.disabled = false;
         }
       });
 
@@ -1095,6 +1429,15 @@
         return h.slice(0, 12) + "\u2026" + h.slice(-6);
       }
 
+      function formatAge(isoTimestamp) {
+        const ts = Date.parse(isoTimestamp);
+        if (Number.isNaN(ts)) return "unknown";
+        const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (sec < 60) return sec + "s ago";
+        const min = Math.floor(sec / 60);
+        return min + "m " + (sec % 60) + "s ago";
+      }
+
       function switchTab(tab) {
         if ((tab === "nodes" || tab === "logs") && (!currentUser || currentUser.role !== "admin")) {
           tab = "upload";
@@ -1117,6 +1460,8 @@
 
       // ---- Pipeline rendering ----
       function resetPipeline() {
+        completedStages = new Set();
+        document.getElementById("pipeline-status").textContent = "Ready \u00b7 0 / " + STAGES.length + " stages";
         const list = document.getElementById("pipeline-list");
         list.innerHTML = STAGES.map(function (st, idx) {
           return '<li class="pipe-step" id="stage-' + st.id + '">' +
@@ -1141,6 +1486,11 @@
         const clsMap = { DONE: "b-done", RUNNING: "b-running", SKIPPED: "b-skipped", ERROR: "b-error" };
         badge.className = "badge " + (clsMap[st] || "b-pending");
         badge.textContent = st;
+        if (st === "DONE" || st === "SKIPPED") {
+          completedStages.add(ev.stage);
+          document.getElementById("pipeline-status").textContent =
+            "Running \u00b7 " + completedStages.size + " / " + STAGES.length + " stages";
+        }
       }
 
       // ---- Dropzone & Upload SSE ----
@@ -1170,7 +1520,7 @@
       document.getElementById("upload-form").addEventListener("submit", async function (e) {
         e.preventDefault();
         if (!selectedFile) {
-          alert("Please choose a file first.");
+          showToast("Please choose a file first", true);
           return;
         }
         resetPipeline();
@@ -1238,7 +1588,7 @@
         if (evName === "stage") {
           updateStage(payload);
         } else if (evName === "complete") {
-          statusEl.textContent = "Complete \u2022 Trace " + (payload.traceId || "").slice(0, 12);
+          statusEl.textContent = "Complete \u00b7 9 / 9 stages \u00b7 Trace " + (payload.traceId || "").slice(0, 10);
           resultBox.className = "result-box";
           resultBox.style.display = "block";
           const traceMarkup = currentUser && currentUser.role === "admin"
@@ -1249,7 +1599,7 @@
             esc(payload.chunkCount) + ' chunk(s), ' + esc(humanBytes(payload.uploadedBytes)) + ' ciphertext (' + esc(payload.healthState) + ')</div>' +
             '<div class="muted" style="margin-top:4px;">Trace ID: ' + traceMarkup + ' &middot; Blinded H(ID): <span class="mono">' + esc(shortHash(payload.fileIdHash)) + '</span></div>' +
             '<div class="token-row"><input type="text" readonly value="' + esc(payload.shareToken) + '" id="res-token-field" />' +
-            '<button type="button" class="btn btn-ghost" id="res-copy-btn">Copy Token</button></div>';
+            '<button type="button" class="btn btn-secondary" id="res-copy-btn">Copy Token</button></div>';
 
           const resCopyBtn = document.getElementById("res-copy-btn");
           resCopyBtn.addEventListener("click", function () {
@@ -1285,20 +1635,20 @@
           }
           tbody.innerHTML = files.map(function (f) {
             const nameSub = f.displayName !== f.originalName ? '<div class="muted mono">' + esc(f.originalName) + '</div>' : '';
-            const padBadge = f.padded ? '<span class="badge b-purple">PURBS PADDED</span>' : '<span class="badge b-ok">STREAM AEAD</span>';
+            const padBadge = f.padded ? '<span class="badge b-teal">PURBS PADDED</span>' : '<span class="badge b-ok">STREAM AEAD</span>';
             const dt = new Date(f.createdAt).toLocaleString();
             return "<tr>" +
               '<td><strong>' + esc(f.displayName) + '</strong>' + nameSub + '</td>' +
               '<td class="mono" title="' + esc(f.fileIdHash) + '">' + esc(shortHash(f.fileIdHash)) + '</td>' +
               '<td class="mono">' + esc(humanBytes(f.sizeBytes)) + '</td>' +
               '<td>' + padBadge + '</td>' +
-              '<td class="muted">' + esc(dt) + '</td>' +
-              '<td style="display:flex;gap:8px;flex-wrap:wrap;">' +
-                '<button type="button" class="btn btn-ghost share-file" data-id="' + esc(f.id) + '" data-name="' + esc(f.displayName) + '">Share</button>' +
-                '<button type="button" class="btn btn-ghost copy-tok" data-tok="' + esc(f.shareToken) + '">Copy Token</button>' +
-                '<a class="btn btn-ghost" href="/api/download/' + encodeURIComponent(f.id) + '">Download &amp; Verify</a>' +
-                '<button type="button" class="btn btn-ghost del-file" data-id="' + esc(f.id) + '" style="color:#fca5a5;">Delete</button>' +
-              '</td></tr>';
+              '<td class="muted nums">' + esc(dt) + '</td>' +
+              '<td><div class="actions-row">' +
+                '<button type="button" class="btn btn-secondary share-file" data-id="' + esc(f.id) + '" data-name="' + esc(f.displayName) + '">Share</button>' +
+                '<button type="button" class="btn btn-secondary copy-tok" data-tok="' + esc(f.shareToken) + '">Copy Token</button>' +
+                '<a class="btn btn-secondary" href="/api/download/' + encodeURIComponent(f.id) + '">Download &amp; Verify</a>' +
+                '<button type="button" class="btn btn-danger del-file" data-id="' + esc(f.id) + '">Delete</button>' +
+              '</div></td></tr>';
           }).join("");
 
           tbody.querySelectorAll(".share-file").forEach(function (btn) {
@@ -1313,13 +1663,14 @@
           });
           tbody.querySelectorAll(".del-file").forEach(function (btn) {
             btn.addEventListener("click", async function () {
-              if (!confirm("Delete this file from the Coordinator and local vault?")) return;
+              if (!confirm("Delete this file from the Coordinator and local vault? Orphan chunks will be swept after the GC grace window.")) return;
               const resp = await apiFetch("/api/files/" + encodeURIComponent(btn.dataset.id), { method: "DELETE" });
               if (resp.ok || resp.status === 204) {
                 if (activeShareFile && activeShareFile.id === btn.dataset.id) {
                   document.getElementById("share-panel").style.display = "none";
                   activeShareFile = null;
                 }
+                showToast("File deleted from Coordinator & local vault", false);
                 loadVault();
               }
             });
@@ -1331,7 +1682,7 @@
 
       function openSharePanel(fileId, displayName) {
         activeShareFile = { id: fileId, name: displayName };
-        document.getElementById("share-panel-title").textContent = "Zero-Knowledge Shares — " + displayName;
+        document.getElementById("share-panel-title").textContent = "Zero-Knowledge Shares \u2014 " + displayName;
         document.getElementById("share-created-box").style.display = "none";
         document.getElementById("share-created-token").value = "";
         document.getElementById("share-panel").style.display = "block";
@@ -1359,11 +1710,11 @@
             else if (s.expired) badge = '<span class="badge b-warn">EXPIRED</span>';
             const action = s.revoked
               ? '<span class="muted">&mdash;</span>'
-              : '<button type="button" class="btn btn-ghost revoke-share-btn" data-sid="' + esc(s.shareId) + '" style="color:#fca5a5;">Revoke</button>';
+              : '<button type="button" class="btn btn-danger revoke-share-btn" data-sid="' + esc(s.shareId) + '">Revoke</button>';
             return "<tr>" +
               '<td class="mono" title="' + esc(s.shareId) + '">' + esc(shortHash(s.shareId)) + '</td>' +
-              '<td class="muted">' + esc(created) + '</td>' +
-              '<td class="muted">' + esc(expires) + '</td>' +
+              '<td class="muted nums">' + esc(created) + '</td>' +
+              '<td class="muted nums">' + esc(expires) + '</td>' +
               '<td>' + badge + '</td>' +
               '<td>' + action + '</td>' +
               '</tr>';
@@ -1451,6 +1802,34 @@
         if (!frame.src) frame.src = "/api/cluster/dashboard";
       });
 
+      document.getElementById("run-gc-btn").addEventListener("click", async function () {
+        if (!currentUser || currentUser.role !== "admin") return;
+        const btn = this;
+        btn.disabled = true;
+        btn.textContent = "Sweeping\u2026";
+        try {
+          const resp = await apiFetch("/api/cluster/gc?force=true", { method: "POST" });
+          if (resp.status === 401 || resp.status === 403) return;
+          const data = await resp.json().catch(function () { return {}; });
+          if (!resp.ok) {
+            showToast(data.error || ("GC failed (HTTP " + resp.status + ")"), true);
+            return;
+          }
+          showToast(
+            "GC swept " + (data.nodesSwept || 0) + " node(s): " +
+            (data.deletedChunks || 0) + " orphan chunk(s), " +
+            humanBytes(data.reclaimedBytes || 0) + " reclaimed",
+            false
+          );
+          pollClusterStatus();
+        } catch (err) {
+          showToast("GC error: " + err.message, true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Run Orphan GC";
+        }
+      });
+
       async function pollClusterStatus() {
         if (!currentUser || currentUser.role !== "admin") return;
         try {
@@ -1464,9 +1843,9 @@
           let online = 0, offline = 0;
           nodes.forEach(function (n) { if (n.live) online++; else offline++; });
 
-          document.getElementById("cluster-dot").className = "dot";
+          document.getElementById("cluster-dot").className = "status-dot" + (offline > 0 ? " err" : "");
           document.getElementById("cluster-pill-text").textContent =
-            "Cluster LIVE \u2022 " + online + "/" + nodes.length + " nodes \u2022 " + (data.strategy || "").toUpperCase();
+            "Cluster \u00b7 " + online + "/" + nodes.length + " online \u00b7 " + (data.strategy || "").toUpperCase();
 
           document.getElementById("nr-online").textContent = String(online);
           document.getElementById("nr-total").textContent = nodes.length + " registered";
@@ -1487,13 +1866,25 @@
           } else {
             if (!selectedNodeId) selectedNodeId = nodes[0].nodeId;
             pills.innerHTML = nodes.map(function (n) {
-              const cls = "node-pill" + (n.nodeId === selectedNodeId ? " selected" : "");
-              const d = n.live ? '<span class="dot"></span>' : '<span class="dot err"></span>';
+              const cls = "node-card" + (n.nodeId === selectedNodeId ? " selected" : "");
+              const dot = n.live ? '<span class="status-dot"></span>' : '<span class="status-dot err"></span>';
+              const stBadge = n.live
+                ? (n.status === "SUSPECT" ? '<span class="badge b-warn">SUSPECT</span>' : '<span class="badge b-ok">ONLINE</span>')
+                : '<span class="badge b-error">OFFLINE</span>';
               return '<button type="button" class="' + cls + '" data-nid="' + esc(n.nodeId) + '">' +
-                d + '<span class="mono">' + esc(n.nodeId) + '</span>' +
-                '<span class="muted">(' + esc(n.chunkCount) + ' chunks, ' + esc(humanBytes(n.freeBytes)) + ' free)</span></button>';
+                '<div class="node-card-top">' +
+                  '<span class="node-card-id mono">' + dot + esc(n.nodeId) + '</span>' +
+                  stBadge +
+                '</div>' +
+                '<div class="node-card-addr" title="' + esc(n.address) + '">' + esc(n.address) + '</div>' +
+                '<div class="node-card-stats">' +
+                  '<span>' + esc(n.chunkCount) + ' chunks</span>' +
+                  '<span>' + esc(humanBytes(n.freeBytes)) + ' free</span>' +
+                  '<span>' + esc(formatAge(n.lastHeartbeat)) + '</span>' +
+                '</div>' +
+              '</button>';
             }).join("");
-            pills.querySelectorAll(".node-pill").forEach(function (btn) {
+            pills.querySelectorAll(".node-card").forEach(function (btn) {
               btn.addEventListener("click", function () {
                 selectedNodeId = btn.dataset.nid;
                 pollClusterStatus();
@@ -1521,7 +1912,7 @@
             }).join("");
           }
         } catch (err) {
-          document.getElementById("cluster-dot").className = "dot err";
+          document.getElementById("cluster-dot").className = "status-dot err";
           document.getElementById("cluster-pill-text").textContent = "Coordinator offline (" + err.message + ")";
         }
       }
@@ -1536,7 +1927,7 @@
           const data = await resp.json();
           const chunks = Array.isArray(data.chunks) ? data.chunks : [];
           if (chunks.length === 0) {
-            tbody.innerHTML = '<tr class="empty-row"><td colspan="4">Node ' + esc(nodeId) + ' currently holds 0 chunks.</td></tr>';
+            tbody.innerHTML = '<tr class="empty-row"><td colspan="5">Node ' + esc(nodeId) + ' currently holds 0 chunks.</td></tr>';
             return;
           }
           tbody.innerHTML = chunks.map(function (c) {
@@ -1545,10 +1936,17 @@
               '<td class="mono">#' + esc(c.chunkIndex) + '</td>' +
               '<td class="mono">' + esc(c.sizeBytes > 0 ? humanBytes(c.sizeBytes) : "\u2014") + '</td>' +
               '<td class="mono" title="' + esc(c.fileIdHash) + '">' + esc(shortHash(c.fileIdHash)) + '</td>' +
+              '<td><button type="button" class="btn btn-secondary copy-chunk-hash" data-hash="' + esc(c.chunkHash) + '">Copy</button></td>' +
               '</tr>';
           }).join("");
+
+          tbody.querySelectorAll(".copy-chunk-hash").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              handleCopyClick(btn, btn.dataset.hash, "Copy");
+            });
+          });
         } catch (err) {
-          tbody.innerHTML = '<tr class="empty-row"><td colspan="4">Error loading chunks: ' + esc(err.message) + '</td></tr>';
+          tbody.innerHTML = '<tr class="empty-row"><td colspan="5">Error loading chunks: ' + esc(err.message) + '</td></tr>';
         }
       }
 
@@ -1626,13 +2024,28 @@
         pollLogs();
       });
 
-      detectIncomingShareToken();
-      bootstrapSession().then(function () {
-        if (incomingShareToken && currentUser) {
-          document.getElementById("direct-token-input").value = incomingShareToken;
-          switchTab("files");
+      function initPage() {
+        detectIncomingShareToken();
+        const oauthMsg = consumeOAuthErrorParam();
+        bootstrapSession(oauthMsg).then(function () {
+          if (incomingShareToken && currentUser) {
+            document.getElementById("direct-token-input").value = incomingShareToken;
+            switchTab("files");
+          }
+        });
+      }
+
+      // Re-initialize cleanly when restored from browser BFCache (e.g. pressing Back from Google OAuth).
+      window.addEventListener("pageshow", function (ev) {
+        if (ev.persisted) {
+          initPage();
+        } else {
+          const oauthBox = document.getElementById("oauth-divider");
+          if (oauthBox) oauthBox.style.display = "block";
         }
       });
+
+      initPage();
     })();
   </script>
 </body>

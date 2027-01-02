@@ -15,6 +15,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 var (
@@ -62,6 +64,24 @@ type ChunkStats interface {
 	FreeBytes() (uint64, error)
 }
 
+// SweepResult summarizes orphan chunks and bytes reclaimed during a GC sweep.
+type SweepResult struct {
+	DeletedChunks  int
+	ReclaimedBytes int64
+}
+
+// [SADP: SRP & ISP]
+// ChunkGarbageCollector removes unreferenced chunks older than minAge without touching active or in-flight blobs.
+type ChunkGarbageCollector interface {
+	SweepOrphans(ctx context.Context, activeHashes map[string]struct{}, minAge time.Duration) (SweepResult, error)
+}
+
+// [SADP: SRP & ISP]
+// ChunkVerifier recomputes SHA-256 digests for expected chunks on disk, purging corrupted blobs.
+type ChunkVerifier interface {
+	VerifyChunks(ctx context.Context, hashes []string) (valid, corrupt, missing []string, err error)
+}
+
 // [SADP: SRP & ISP]
 // ChunkStore composes the segregated reader, writer, and stats contracts.
 type ChunkStore interface {
@@ -74,16 +94,21 @@ type ChunkStore interface {
 // DiskChunkStore persists opaque encrypted chunks in a flat local directory named by chunk hash.
 type DiskChunkStore struct {
 	dir string
+	now func() time.Time
 }
 
-var _ ChunkStore = (*DiskChunkStore)(nil)
+var (
+	_ ChunkStore            = (*DiskChunkStore)(nil)
+	_ ChunkGarbageCollector = (*DiskChunkStore)(nil)
+	_ ChunkVerifier         = (*DiskChunkStore)(nil)
+)
 
 // NewDiskChunkStore ensures dir exists with 0700 permissions and returns a DiskChunkStore.
 func NewDiskChunkStore(dir string) (*DiskChunkStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("store: create directory %q: %w", dir, err)
 	}
-	return &DiskChunkStore{dir: dir}, nil
+	return &DiskChunkStore{dir: dir, now: time.Now}, nil
 }
 
 func (s *DiskChunkStore) pathFor(hash string) string {
@@ -209,4 +234,111 @@ func (s *DiskChunkStore) Count() (int, error) {
 // FreeBytes returns the available disk space in bytes for the store directory.
 func (s *DiskChunkStore) FreeBytes() (uint64, error) {
 	return diskFree(s.dir)
+}
+
+// SweepOrphans removes committed chunk files not present in activeHashes whose modification
+// time is at least minAge old (protecting in-flight uploads), as well as abandoned .tmp-* files
+// older than minAge. Never touches any chunk present in activeHashes.
+func (s *DiskChunkStore) SweepOrphans(ctx context.Context, activeHashes map[string]struct{}, minAge time.Duration) (SweepResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SweepResult{}, err
+	}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return SweepResult{}, fmt.Errorf("store: read dir %q for gc: %w", s.dir, err)
+	}
+
+	var res SweepResult
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if !e.Type().IsRegular() {
+			continue
+		}
+		name := e.Name()
+
+		// Clean up abandoned temporary upload files older than minAge.
+		if strings.HasPrefix(name, ".tmp-") {
+			if info, err := e.Info(); err == nil {
+				if minAge <= 0 || now.Sub(info.ModTime()) >= minAge {
+					_ = os.Remove(filepath.Join(s.dir, name))
+				}
+			}
+			continue
+		}
+
+		if !ValidHash(name) {
+			continue
+		}
+		if _, keep := activeHashes[name]; keep {
+			continue
+		}
+
+		fullPath := s.pathFor(name)
+		info, err := os.Stat(fullPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return res, fmt.Errorf("store: stat orphan chunk %s: %w", name, err)
+		}
+		if minAge > 0 && now.Sub(info.ModTime()) < minAge {
+			continue
+		}
+		if err := os.Remove(fullPath); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return res, fmt.Errorf("store: remove orphan chunk %s: %w", name, err)
+		}
+		res.DeletedChunks++
+		res.ReclaimedBytes += info.Size()
+	}
+	return res, nil
+}
+
+// VerifyChunks recomputes the SHA-256 digest of each requested chunk hash on disk.
+// Any chunk whose on-disk bytes fail SHA-256 verification is deleted immediately and reported in corrupt.
+func (s *DiskChunkStore) VerifyChunks(ctx context.Context, hashes []string) (valid, corrupt, missing []string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	for _, h := range hashes {
+		if err := ctx.Err(); err != nil {
+			return valid, corrupt, missing, err
+		}
+		if !ValidHash(h) {
+			return nil, nil, nil, fmt.Errorf("%w: %q", ErrInvalidHash, h)
+		}
+		fullPath := s.pathFor(h)
+		f, openErr := os.Open(fullPath)
+		if openErr != nil {
+			if os.IsNotExist(openErr) {
+				missing = append(missing, h)
+				continue
+			}
+			return valid, corrupt, missing, fmt.Errorf("store: open chunk %s for verify: %w", h, openErr)
+		}
+
+		hasher := sha256.New()
+		_, copyErr := io.Copy(hasher, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return valid, corrupt, missing, fmt.Errorf("store: hash chunk %s for verify: %w", h, copyErr)
+		}
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual == h {
+			valid = append(valid, h)
+		} else {
+			_ = os.Remove(fullPath)
+			corrupt = append(corrupt, h)
+		}
+	}
+	return valid, corrupt, missing, nil
 }

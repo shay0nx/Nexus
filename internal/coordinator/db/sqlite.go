@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS chunk_locations (
 	chunk_index INTEGER NOT NULL,
 	chunk_hash TEXT NOT NULL,
 	node_id TEXT NOT NULL REFERENCES nodes(node_id),
+	is_recovery INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (file_id_hash, chunk_index, node_id)
 );
 
@@ -157,12 +158,15 @@ CREATE INDEX IF NOT EXISTS idx_file_shares_file ON file_shares(file_id_hash);
 `
 
 // Migrate applies the Coordinator SQLite schema idempotently, including upgrading
-// pre-Checkpoint-7 databases that lack files.owner_id.
+// pre-Checkpoint-7 databases that lack files.owner_id or chunk_locations.is_recovery.
 func Migrate(conn *sql.DB) error {
 	if _, err := conn.Exec(schemaTablesSQL); err != nil {
 		return fmt.Errorf("db: migrate tables: %w", err)
 	}
 	if err := ensureFilesOwnerColumn(conn); err != nil {
+		return err
+	}
+	if err := ensureChunkLocationsRecoveryColumn(conn); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(schemaIndexesSQL); err != nil {
@@ -213,6 +217,44 @@ func ensureFilesOwnerColumn(conn *sql.DB) error {
 		`ALTER TABLE files ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy-owner' REFERENCES users(id)`,
 	); err != nil {
 		return fmt.Errorf("db: add files.owner_id column: %w", err)
+	}
+	return nil
+}
+
+func ensureChunkLocationsRecoveryColumn(conn *sql.DB) error {
+	rows, err := conn.Query(`PRAGMA table_info(chunk_locations)`)
+	if err != nil {
+		return fmt.Errorf("db: inspect chunk_locations table: %w", err)
+	}
+	defer rows.Close()
+
+	hasRecovery := false
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			return fmt.Errorf("db: scan chunk_locations table_info: %w", err)
+		}
+		if name == "is_recovery" {
+			hasRecovery = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("db: iterate chunk_locations table_info: %w", err)
+	}
+	if hasRecovery {
+		return nil
+	}
+	if _, err := conn.Exec(
+		`ALTER TABLE chunk_locations ADD COLUMN is_recovery INTEGER NOT NULL DEFAULT 0`,
+	); err != nil {
+		return fmt.Errorf("db: add chunk_locations.is_recovery column: %w", err)
 	}
 	return nil
 }

@@ -35,6 +35,7 @@ import (
 
 type testCluster struct {
 	coordSrv    *httptest.Server
+	svc         *service.CoordinatorService
 	repo        repository.MetadataRepository
 	nodes       []*httptest.Server
 	nodeDirs    []string
@@ -85,12 +86,13 @@ func startTestCluster(t *testing.T, token string) *testCluster {
 	reqAuth := coordmw.RequireAuth(authSvc)
 	reqNode := coordmw.RequireNodeToken(nodeToken)
 	auth.NewHandler(authSvc, nil, logger).Register(coordMux, reqAuth)
-	coordhandler.New(svc, logger, coordhandler.WithAuth(reqAuth, reqNode)).Register(coordMux)
+	coordhandler.New(svc, logger, coordhandler.WithAuth(reqAuth, reqNode), coordhandler.WithJWTSecret(jwtSecret)).Register(coordMux)
 	coordSrv := httptest.NewServer(coordMux)
 	t.Cleanup(coordSrv.Close)
 
 	tc := &testCluster{
 		coordSrv:    coordSrv,
+		svc:         svc,
 		repo:        repo,
 		token:       userPair.AccessToken,
 		clientToken: userPair.AccessToken,
@@ -320,4 +322,127 @@ func TestUploadAndDownloadFacades_EndToEnd(t *testing.T) {
 			t.Fatalf("expected no output files on failed download, found %d", len(entries))
 		}
 	})
+}
+
+func TestOrphanChunkGarbageCollectionEndToEnd(t *testing.T) {
+	cluster := startTestCluster(t, "gc-cluster-tok")
+	logger := observability.NewLogger(io.Discard, "gc-test", slog.LevelDebug)
+	factory := nxcrypto.NewCryptoProviderFactory()
+	coordClient := NewHTTPCoordinatorClient(cluster.coordSrv.URL, 10*time.Second, WithBearerToken(cluster.clientToken))
+	resClient := resilience.NewResilientChunkFetcher(resilience.Config{
+		AttemptTimeout: 2 * time.Second,
+		MaxRetries:     1,
+		InitialBackoff: 10 * time.Millisecond,
+		AuthToken:      cluster.clientToken,
+	}, logger)
+
+	// 1. Storage Node POST /gc must reject regular user JWTs with 403 Forbidden.
+	req, _ := http.NewRequest(http.MethodPost, cluster.nodes[0].URL+"/gc", bytes.NewBufferString(`{"activeHashes":[],"minAgeSeconds":0}`))
+	req.Header.Set("Authorization", "Bearer "+cluster.clientToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /gc as user: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST /gc as user: expected 403, got %d", resp.StatusCode)
+	}
+
+	// 2. Upload two files: keepFile (stays active) and delFile (will be deleted).
+	up := NewUploadFacade(factory, coordClient, resClient, logger, UploadConfig{ChunkSize: 64 * 1024})
+	srcDir := t.TempDir()
+	keepPath := filepath.Join(srcDir, "keep.txt")
+	delPath := filepath.Join(srcDir, "delete-me.txt")
+	keepBytes := bytes.Repeat([]byte("KEEP-ACTIVE-"), 400)
+	delBytes := bytes.Repeat([]byte("DELETE-ORPHAN-"), 400)
+	_ = os.WriteFile(keepPath, keepBytes, 0o600)
+	_ = os.WriteFile(delPath, delBytes, 0o600)
+
+	keepRes, err := up.Upload(context.Background(), keepPath)
+	if err != nil {
+		t.Fatalf("Upload keepFile: %v", err)
+	}
+	delRes, err := up.Upload(context.Background(), delPath)
+	if err != nil {
+		t.Fatalf("Upload delFile: %v", err)
+	}
+
+	delLocs, err := cluster.repo.GetFileLocations(context.Background(), delRes.FileIDHash)
+	if err != nil || len(delLocs.Chunks) == 0 {
+		t.Fatalf("GetFileLocations delFile: %v", err)
+	}
+	delChunkHash := delLocs.Chunks[0].ChunkHash
+
+	// 3. Delete delFile from Coordinator. Its chunks are now unreferenced on disk, but younger than 15m grace.
+	if err := coordClient.DeleteFile(context.Background(), delRes.FileIDHash); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	youngSweep, err := cluster.svc.SweepOrphanChunks(context.Background())
+	if err != nil {
+		t.Fatalf("SweepOrphanChunks (young): %v", err)
+	}
+	if youngSweep.DeletedChunks != 0 {
+		t.Fatalf("expected 0 deletions during grace window, got %+v", youngSweep)
+	}
+
+	// 4. Age all chunk files on disk past the 15-minute grace window and sweep again.
+	oldTime := time.Now().Add(-30 * time.Minute)
+	for _, dir := range cluster.nodeDirs {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if e.Type().IsRegular() {
+				_ = os.Chtimes(filepath.Join(dir, e.Name()), oldTime, oldTime)
+			}
+		}
+	}
+
+	agedSweep, err := cluster.svc.SweepOrphanChunks(context.Background())
+	if err != nil {
+		t.Fatalf("SweepOrphanChunks (aged): %v", err)
+	}
+	if agedSweep.DeletedChunks != 2 || agedSweep.ReclaimedBytes <= 0 {
+		t.Fatalf("expected 2 deleted orphan replicas with positive reclaimedBytes, got %+v", agedSweep)
+	}
+
+	// 5. Verify deleted file's chunk is gone from every node, while keepFile downloads intact.
+	for _, dir := range cluster.nodeDirs {
+		if _, err := os.Stat(filepath.Join(dir, delChunkHash)); !os.IsNotExist(err) {
+			t.Fatalf("expected orphan chunk %s to be removed from %s", delChunkHash, dir)
+		}
+	}
+	dl := NewDownloadFacade(factory, coordClient, resClient, logger)
+	got, err := dl.DownloadMemory(context.Background(), keepRes.ShareToken)
+	if err != nil {
+		t.Fatalf("DownloadMemory keepFile after GC: %v", err)
+	}
+	if !bytes.Equal(got.Plaintext, keepBytes) {
+		t.Fatalf("keepFile plaintext mismatch after GC")
+	}
+
+	// 6. Verify immediate force GC (grace=0) reclaims a freshly deleted file without aging on disk.
+	forceBytes := []byte("freshly deleted file for force gc verification")
+	forcePath := filepath.Join(t.TempDir(), "force-gc.txt")
+	if err := os.WriteFile(forcePath, forceBytes, 0o600); err != nil {
+		t.Fatalf("write force-gc.txt: %v", err)
+	}
+	forceRes, err := up.Upload(context.Background(), forcePath)
+	if err != nil {
+		t.Fatalf("Upload force-gc.txt: %v", err)
+	}
+	if err := coordClient.DeleteFile(context.Background(), forceRes.FileIDHash); err != nil {
+		t.Fatalf("DeleteFile force-gc.txt: %v", err)
+	}
+	// Background default sweep still respects the 15-minute grace window.
+	if bgSweep, err := cluster.svc.SweepOrphanChunks(context.Background()); err != nil || bgSweep.DeletedChunks != 0 {
+		t.Fatalf("expected background GC to respect 15m grace window, got %+v err=%v", bgSweep, err)
+	}
+	// Force sweep (grace=0) immediately reclaims both freshly orphaned replicas.
+	forceSweep, err := cluster.svc.SweepOrphanChunksWithGrace(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("SweepOrphanChunksWithGrace(0): %v", err)
+	}
+	if forceSweep.DeletedChunks != 2 || forceSweep.ReclaimedBytes <= 0 || forceSweep.GracePeriod != 0 {
+		t.Fatalf("expected force GC to reclaim 2 fresh orphan replicas, got %+v", forceSweep)
+	}
 }

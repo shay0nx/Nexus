@@ -33,6 +33,7 @@ const (
 	EnvGoogleClientID         = "GOOGLE_CLIENT_ID"
 	EnvGoogleClientSecret     = "GOOGLE_CLIENT_SECRET"
 	EnvGoogleRedirectURL      = "GOOGLE_REDIRECT_URL"
+	EnvWebUIURL               = "NEXUS_WEB_UI_URL"
 )
 
 var (

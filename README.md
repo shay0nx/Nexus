@@ -92,7 +92,8 @@ NEXUS enforces Argon2id password hashing, signed HS256 JWTs (`HttpOnly; SameSite
 | `NEXUS_NODE_TOKEN` | Yes (prod) | Shared internal bearer token verified in constant time for Storage Node routes (`POST /nodes/register`, `POST /nodes/heartbeat`, `POST /replicate`, `DELETE /chunks/{hash}`). |
 | `NEXUS_BOOTSTRAP_ADMIN_EMAIL` | Optional | Initial `admin` account email bootstrapped idempotently on Coordinator startup. |
 | `NEXUS_BOOTSTRAP_ADMIN_PASSWORD` | Optional | Initial `admin` account password (min 8 chars) bootstrapped idempotently on Coordinator startup. |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URL` | Optional | Enables Google OAuth 2.0 (Authorization Code + PKCE) at `/auth/google/login` and `/auth/google/callback`; gracefully disabled when unset. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URL` | Optional | Enables Google OAuth 2.0 (Authorization Code + PKCE) at `/auth/google/login` and `/auth/google/callback` (keep callback on `:8080`); gracefully disabled when unset. |
+| `NEXUS_WEB_UI_URL` | Optional | Base URL of the Client Web UI (e.g. `http://172-198-162-125.nip.io:8090`) that `/auth/google/callback` redirects back to after OAuth login or cancellation (defaults to relative `/` if unset). |
 
 **Terminal 1 — Start Coordinator** (`-strategy=adaptive` or `-strategy=fixed`):
 ```bash

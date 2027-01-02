@@ -18,6 +18,7 @@ import (
 	"nexus/internal/coordinator/state"
 	nxcrypto "nexus/internal/crypto"
 	"nexus/internal/observability"
+	"nexus/internal/protocol"
 )
 
 type replicateCall struct {
@@ -26,9 +27,17 @@ type replicateCall struct {
 	sourceAddr string
 }
 
+type deleteCall struct {
+	targetAddr string
+	chunkHash  string
+}
+
 type fakeNodeClient struct {
-	mu    sync.Mutex
-	calls []replicateCall
+	mu           sync.Mutex
+	calls        []replicateCall
+	verifyCalls  []string
+	deleteCalls  []deleteCall
+	corruptOnMap map[string]map[string]bool // targetAddr -> chunkHash -> corrupt
 }
 
 func (f *fakeNodeClient) Replicate(_ context.Context, targetAddress, chunkHash, sourceAddress string) error {
@@ -39,6 +48,31 @@ func (f *fakeNodeClient) Replicate(_ context.Context, targetAddress, chunkHash, 
 		chunkHash:  chunkHash,
 		sourceAddr: sourceAddress,
 	})
+	return nil
+}
+
+func (f *fakeNodeClient) VerifyChunks(_ context.Context, targetAddress string, chunkHashes []string) (protocol.VerifyChunksResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.verifyCalls = append(f.verifyCalls, targetAddress)
+	var resp protocol.VerifyChunksResponse
+	corruptSet := f.corruptOnMap[targetAddress]
+	for _, h := range chunkHashes {
+		if corruptSet[h] {
+			resp.CorruptHashes = append(resp.CorruptHashes, h)
+		} else {
+			resp.ValidHashes = append(resp.ValidHashes, h)
+		}
+	}
+	resp.ChunkCount = len(resp.ValidHashes)
+	resp.FreeBytes = 4096
+	return resp, nil
+}
+
+func (f *fakeNodeClient) DeleteChunk(_ context.Context, targetAddress, chunkHash string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls = append(f.deleteCalls, deleteCall{targetAddr: targetAddress, chunkHash: chunkHash})
 	return nil
 }
 
@@ -349,5 +383,261 @@ func TestHeartbeatUnknownAndRecovery(t *testing.T) {
 	n, _ = svc.repo.GetNode(ctx, "n1")
 	if n.Status != model.NodeUp {
 		t.Fatalf("expected n1 UP after recovery heartbeat, got %s", n.Status)
+	}
+}
+
+func TestFileSharesOwnerIsolationExpiryAndRevocation(t *testing.T) {
+	svc, _, _, now := newTestService(t, replication.FixedReplicationStrategy{})
+	ctx := context.Background()
+
+	_ = svc.RegisterNode(ctx, "n1", "http://node1:9001", 1000, 0)
+	_ = svc.RegisterNode(ctx, "n2", "http://node2:9002", 1000, 0)
+
+	fileHash := nxcrypto.HashID("share-test-file")
+	chunkHash := nxcrypto.HashID("share-test-chunk-0")
+	manifest := buildSignedManifestJSON(t, fileHash, []string{chunkHash})
+	if _, err := svc.CommitFile(ctx, "u1", fileHash, manifest, []CommittedChunk{
+		{Index: 0, Hash: chunkHash, NodeIDs: []string{"n1", "n2"}},
+	}); err != nil {
+		t.Fatalf("CommitFile: %v", err)
+	}
+
+	// Non-owner (u2, admin) must get ErrNotFound when creating or listing shares, and on LookupFile.
+	if _, err := svc.CreateFileShare(ctx, "u2", fileHash, time.Hour); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner CreateFileShare: expected ErrNotFound, got %v", err)
+	}
+	if _, err := svc.ListFileShares(ctx, "u2", fileHash); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner ListFileShares: expected ErrNotFound, got %v", err)
+	}
+	if _, err := svc.LookupFile(ctx, "u2", fileHash); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner LookupFile: expected ErrNotFound, got %v", err)
+	}
+
+	// Owner u1 creates a share with 1-hour TTL.
+	created, err := svc.CreateFileShare(ctx, "u1", fileHash, time.Hour)
+	if err != nil {
+		t.Fatalf("CreateFileShare: %v", err)
+	}
+	if created.Share.ID == "" || created.ShareSecret == "" {
+		t.Fatalf("expected non-empty shareId and shareSecret")
+	}
+
+	// Valid (shareId, shareSecret) resolves only this file.
+	view, err := svc.LookupSharedFile(ctx, created.Share.ID, created.ShareSecret)
+	if err != nil {
+		t.Fatalf("LookupSharedFile valid: %v", err)
+	}
+	if view.Record.FileIDHash != fileHash || len(view.Chunks) != 1 || len(view.Chunks[0].Nodes) != 2 {
+		t.Fatalf("unexpected shared file view: %+v", view)
+	}
+
+	// Wrong secret returns ErrNotFound.
+	if _, err := svc.LookupSharedFile(ctx, created.Share.ID, "wrong-secret"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("wrong secret: expected ErrNotFound, got %v", err)
+	}
+
+	// Non-owner cannot revoke u1's share.
+	if err := svc.RevokeFileShare(ctx, "u2", created.Share.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-owner RevokeFileShare: expected ErrNotFound, got %v", err)
+	}
+
+	// Owner revokes share -> LookupSharedFile must return ErrNotFound.
+	if err := svc.RevokeFileShare(ctx, "u1", created.Share.ID); err != nil {
+		t.Fatalf("RevokeFileShare: %v", err)
+	}
+	if _, err := svc.LookupSharedFile(ctx, created.Share.ID, created.ShareSecret); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("revoked share: expected ErrNotFound, got %v", err)
+	}
+
+	// Expiry enforcement: create a 10s share, advance clock past expiry -> ErrNotFound.
+	expiring, err := svc.CreateFileShare(ctx, "u1", fileHash, 10*time.Second)
+	if err != nil {
+		t.Fatalf("CreateFileShare expiring: %v", err)
+	}
+	*now = now.Add(15 * time.Second)
+	if _, err := svc.LookupSharedFile(ctx, expiring.Share.ID, expiring.ShareSecret); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expired share: expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestSuspectDebouncePreventsPrematureReplication(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.Exec(`INSERT INTO users (id, email, role, created_at) VALUES ('u1', 'u1@test.local', 'user', 0)`); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	repo := repository.NewCachingMetadataProxy(repository.NewSQLiteMetadataRepository(conn), 10*time.Second)
+	bus := events.NewEventBus()
+	nc := &fakeNodeClient{}
+	logger := observability.NewLogger(io.Discard, "coordinator-test", slog.LevelDebug)
+
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	svc := New(repo, replication.FixedReplicationStrategy{}, bus, nc, logger, Config{
+		MinReplicas:      2,
+		MaxReplicas:      3,
+		SuspectTimeout:   30 * time.Second,
+		HeartbeatTimeout: 5 * time.Minute,
+		MonitorInterval:  2 * time.Second,
+	})
+	svc.now = func() time.Time { return now }
+
+	ctx := context.Background()
+	_ = svc.RegisterNode(ctx, "A", "http://node-a:9001", 5000, 0)
+	_ = svc.RegisterNode(ctx, "B", "http://node-b:9002", 5000, 0)
+	_ = svc.RegisterNode(ctx, "C", "http://node-c:9003", 5000, 0)
+
+	fileHash := nxcrypto.HashID("debounce-file")
+	chunkHash := nxcrypto.HashID("debounce-chunk-0")
+	manifestJSON := buildSignedManifestJSON(t, fileHash, []string{chunkHash})
+	if _, err := svc.CommitFile(ctx, "u1", fileHash, manifestJSON, []CommittedChunk{
+		{Index: 0, Hash: chunkHash, NodeIDs: []string{"A", "B"}},
+	}); err != nil {
+		t.Fatalf("CommitFile: %v", err)
+	}
+
+	downEvents := 0
+	bus.Subscribe(events.TopicNodeDown, func(_ context.Context, _ events.Event) { downEvents++ })
+
+	// After 45s (> 30s SuspectTimeout, < 5m HeartbeatTimeout), A becomes SUSPECT — no NodeDownEvent or replication.
+	now = now.Add(45 * time.Second)
+	_ = svc.Heartbeat(ctx, "B", 5000, 1)
+	_ = svc.Heartbeat(ctx, "C", 5000, 0)
+	svc.monitorTick(ctx)
+
+	nodeA, _ := repo.GetNode(ctx, "A")
+	if nodeA.Status != model.NodeSuspect {
+		t.Fatalf("expected node A SUSPECT after 45s, got %s", nodeA.Status)
+	}
+	if downEvents != 0 || len(nc.snapshot()) != 0 {
+		t.Fatalf("expected 0 NodeDownEvents and 0 replications during SUSPECT debounce, got down=%d rep=%d", downEvents, len(nc.snapshot()))
+	}
+
+	// Brief Tailscale drop resolves: A heartbeats during SUSPECT -> returns cleanly to UP.
+	if err := svc.Heartbeat(ctx, "A", 5000, 1); err != nil {
+		t.Fatalf("Heartbeat A during SUSPECT: %v", err)
+	}
+	nodeA, _ = repo.GetNode(ctx, "A")
+	if nodeA.Status != model.NodeUp {
+		t.Fatalf("expected node A UP after heartbeat, got %s", nodeA.Status)
+	}
+
+	// Now A goes truly silent past 5m HeartbeatTimeout -> transitions to DOWN and emits NodeDownEvent.
+	now = now.Add(6 * time.Minute)
+	_ = svc.Heartbeat(ctx, "B", 5000, 1)
+	_ = svc.Heartbeat(ctx, "C", 5000, 0)
+	svc.monitorTick(ctx)
+
+	nodeA, _ = repo.GetNode(ctx, "A")
+	if nodeA.Status != model.NodeDown {
+		t.Fatalf("expected node A DOWN after 6m, got %s", nodeA.Status)
+	}
+	if downEvents != 1 {
+		t.Fatalf("expected 1 NodeDownEvent after 6m, got %d", downEvents)
+	}
+}
+
+func TestReturnIntegrityCheckAndExcessReplicaRebalancing(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.Exec(`INSERT INTO users (id, email, role, created_at) VALUES ('u1', 'u1@test.local', 'user', 0)`); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	repo := repository.NewCachingMetadataProxy(repository.NewSQLiteMetadataRepository(conn), 10*time.Second)
+	bus := events.NewEventBus()
+	nc := &fakeNodeClient{corruptOnMap: make(map[string]map[string]bool)}
+	logger := observability.NewLogger(io.Discard, "coordinator-test", slog.LevelDebug)
+
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	svc := New(repo, replication.FixedReplicationStrategy{}, bus, nc, logger, Config{
+		MinReplicas:      2,
+		MaxReplicas:      2,
+		SuspectTimeout:   30 * time.Second,
+		HeartbeatTimeout: 5 * time.Minute,
+		MonitorInterval:  2 * time.Second,
+	})
+	svc.now = func() time.Time { return now }
+
+	ctx := context.Background()
+	_ = svc.RegisterNode(ctx, "A", "http://node-a:9001", 5000, 0)
+	_ = svc.RegisterNode(ctx, "B", "http://node-b:9002", 5000, 0)
+	_ = svc.RegisterNode(ctx, "C", "http://node-c:9003", 6000, 0)
+
+	file1 := nxcrypto.HashID("rebal-intact-file")
+	chunk1 := nxcrypto.HashID("rebal-intact-chunk")
+	if _, err := svc.CommitFile(ctx, "u1", file1, buildSignedManifestJSON(t, file1, []string{chunk1}), []CommittedChunk{
+		{Index: 0, Hash: chunk1, NodeIDs: []string{"A", "B"}},
+	}); err != nil {
+		t.Fatalf("CommitFile file1: %v", err)
+	}
+
+	file2 := nxcrypto.HashID("rebal-corrupt-file")
+	chunk2 := nxcrypto.HashID("rebal-corrupt-chunk")
+	if _, err := svc.CommitFile(ctx, "u1", file2, buildSignedManifestJSON(t, file2, []string{chunk2}), []CommittedChunk{
+		{Index: 0, Hash: chunk2, NodeIDs: []string{"A", "B"}},
+	}); err != nil {
+		t.Fatalf("CommitFile file2: %v", err)
+	}
+
+	// Node A goes DOWN -> Coordinator self-heals both files onto recovery node C.
+	now = now.Add(6 * time.Minute)
+	_ = svc.Heartbeat(ctx, "B", 5000, 2)
+	_ = svc.Heartbeat(ctx, "C", 6000, 0)
+	svc.monitorTick(ctx)
+	if err := svc.HandleNodeDown(ctx, "A"); err != nil {
+		t.Fatalf("HandleNodeDown(A): %v", err)
+	}
+
+	// Simulate chunk2 got corrupted on node A while it was offline, whereas chunk1 is intact.
+	nc.corruptOnMap["http://node-a:9001"] = map[string]bool{chunk2: true}
+
+	recoveredEvents := 0
+	bus.Subscribe(events.TopicNodeRecovered, func(_ context.Context, _ events.Event) { recoveredEvents++ })
+
+	// Node A returns ONLINE -> publishes NodeRecoveredEvent.
+	if err := svc.Heartbeat(ctx, "A", 5000, 2); err != nil {
+		t.Fatalf("recovery Heartbeat(A): %v", err)
+	}
+	if recoveredEvents != 1 {
+		t.Fatalf("expected 1 NodeRecoveredEvent, got %d", recoveredEvents)
+	}
+
+	if err := svc.HandleNodeRecovered(ctx, "A"); err != nil {
+		t.Fatalf("HandleNodeRecovered(A): %v", err)
+	}
+
+	// File 1 (intact on A, now 3 online replicas > MaxReplicas=2): temporary recovery replica C should be trimmed!
+	locs1, err := repo.GetFileLocations(ctx, file1)
+	if err != nil {
+		t.Fatalf("GetFileLocations(file1): %v", err)
+	}
+	if len(locs1.Chunks[0].Nodes) != 2 {
+		t.Fatalf("expected file1 rebalanced to 2 replicas, got %d (%+v)", len(locs1.Chunks[0].Nodes), locs1.Chunks[0].Nodes)
+	}
+	for _, n := range locs1.Chunks[0].Nodes {
+		if n.ID == "C" {
+			t.Fatalf("expected temporary recovery replica C to be trimmed first, still present: %+v", locs1.Chunks[0].Nodes)
+		}
+	}
+
+	// File 2 (corrupt on A): A's location must be dropped, keeping healthy B and C (2 replicas, no trim on B or C).
+	locs2, err := repo.GetFileLocations(ctx, file2)
+	if err != nil {
+		t.Fatalf("GetFileLocations(file2): %v", err)
+	}
+	if len(locs2.Chunks[0].Nodes) != 2 {
+		t.Fatalf("expected file2 to retain 2 intact replicas (B, C), got %d (%+v)", len(locs2.Chunks[0].Nodes), locs2.Chunks[0].Nodes)
+	}
+	for _, n := range locs2.Chunks[0].Nodes {
+		if n.ID == "A" {
+			t.Fatalf("expected corrupt chunk location on A to be removed, still present: %+v", locs2.Chunks[0].Nodes)
+		}
 	}
 }

@@ -24,6 +24,7 @@ import (
 type NodeRepository interface {
 	UpsertNode(ctx context.Context, n model.Node) error
 	UpdateHeartbeat(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int, at time.Time) error
+	UpdateNodeCapacity(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int) error
 	SetNodeStatus(ctx context.Context, nodeID string, s model.NodeStatus) error
 	GetNode(ctx context.Context, id string) (model.Node, error)
 	ListNodes(ctx context.Context) ([]model.Node, error)
@@ -44,6 +45,8 @@ type FileRepository interface {
 	GetFileLocationsForOwner(ctx context.Context, fileIDHash, ownerID string) (model.FileLocations, error)
 	DeleteFileForOwner(ctx context.Context, fileIDHash, ownerID string) error
 	AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error
+	RemoveChunkLocation(ctx context.Context, fileIDHash string, chunkIndex int, nodeID string) error
+	CountChunkRefsOnNode(ctx context.Context, nodeID, chunkHash string) (int, error)
 	FilesOnNode(ctx context.Context, nodeID string) ([]string, error)
 	ChunksOnNode(ctx context.Context, nodeID string) ([]model.NodeChunk, error)
 }
@@ -119,6 +122,22 @@ WHERE node_id = ?`
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("repository: rows affected heartbeat %s: %w", nodeID, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("repository: node %s: %w", nodeID, model.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) UpdateNodeCapacity(ctx context.Context, nodeID string, freeBytes uint64, chunkCount int) error {
+	const q = `UPDATE nodes SET free_bytes = ?, chunk_count = ? WHERE node_id = ?`
+	res, err := r.db.ExecContext(ctx, q, int64(freeBytes), chunkCount, nodeID)
+	if err != nil {
+		return fmt.Errorf("repository: update node capacity %s: %w", nodeID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("repository: rows affected update node capacity %s: %w", nodeID, err)
 	}
 	if affected == 0 {
 		return fmt.Errorf("repository: node %s: %w", nodeID, model.ErrNotFound)
@@ -248,10 +267,14 @@ WHERE files.owner_id = excluded.owner_id`
 	}
 
 	const insertLocSQL = `
-INSERT OR IGNORE INTO chunk_locations (file_id_hash, chunk_index, chunk_hash, node_id)
-VALUES (?, ?, ?, ?)`
+INSERT OR IGNORE INTO chunk_locations (file_id_hash, chunk_index, chunk_hash, node_id, is_recovery)
+VALUES (?, ?, ?, ?, ?)`
 	for _, loc := range locs {
-		if _, err := tx.ExecContext(ctx, insertLocSQL, loc.FileIDHash, loc.ChunkIndex, loc.ChunkHash, loc.NodeID); err != nil {
+		isRec := 0
+		if loc.IsRecovery {
+			isRec = 1
+		}
+		if _, err := tx.ExecContext(ctx, insertLocSQL, loc.FileIDHash, loc.ChunkIndex, loc.ChunkHash, loc.NodeID, isRec); err != nil {
 			return fmt.Errorf("repository: insert chunk location (%s, %d, %s): %w", loc.FileIDHash, loc.ChunkIndex, loc.NodeID, err)
 		}
 	}
@@ -413,7 +436,7 @@ func (r *SQLiteMetadataRepository) GetFileLocationsForOwner(ctx context.Context,
 
 func (r *SQLiteMetadataRepository) loadFileLocations(ctx context.Context, fileRec model.FileRecord) (model.FileLocations, error) {
 	const q = `
-SELECT cl.chunk_index, cl.chunk_hash, n.node_id, n.address, n.free_bytes, n.chunk_count, n.status, n.last_heartbeat, n.registered_at
+SELECT cl.chunk_index, cl.chunk_hash, cl.is_recovery, n.node_id, n.address, n.free_bytes, n.chunk_count, n.status, n.last_heartbeat, n.registered_at
 FROM chunk_locations cl
 JOIN nodes n ON n.node_id = cl.node_id
 WHERE cl.file_id_hash = ?
@@ -428,16 +451,17 @@ ORDER BY cl.chunk_index ASC, n.free_bytes DESC`
 	idxToPos := make(map[int]int)
 	for rows.Next() {
 		var (
-			chunkIdx  int
-			chunkHash string
-			n         model.Node
-			freeBytes int64
-			status    string
-			lastHB    int64
-			regAt     int64
+			chunkIdx   int
+			chunkHash  string
+			isRecovery int
+			n          model.Node
+			freeBytes  int64
+			status     string
+			lastHB     int64
+			regAt      int64
 		)
 		if err := rows.Scan(
-			&chunkIdx, &chunkHash,
+			&chunkIdx, &chunkHash, &isRecovery,
 			&n.ID, &n.Address, &freeBytes, &n.ChunkCount, &status, &lastHB, &regAt,
 		); err != nil {
 			return model.FileLocations{}, fmt.Errorf("repository: scan file location %s: %w", fileRec.FileIDHash, err)
@@ -457,6 +481,12 @@ ORDER BY cl.chunk_index ASC, n.free_bytes DESC`
 			})
 		}
 		chunks[pos].Nodes = append(chunks[pos].Nodes, n)
+		if isRecovery != 0 {
+			if chunks[pos].RecoveryNodes == nil {
+				chunks[pos].RecoveryNodes = make(map[string]bool)
+			}
+			chunks[pos].RecoveryNodes[n.ID] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return model.FileLocations{}, fmt.Errorf("repository: iterate file locations %s: %w", fileRec.FileIDHash, err)
@@ -485,13 +515,57 @@ func (r *SQLiteMetadataRepository) DeleteFileForOwner(ctx context.Context, fileI
 }
 
 func (r *SQLiteMetadataRepository) AddChunkLocation(ctx context.Context, loc model.ChunkLocation) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("repository: begin add chunk location tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	isRec := 0
+	if loc.IsRecovery {
+		isRec = 1
+	}
 	const q = `
-INSERT OR IGNORE INTO chunk_locations (file_id_hash, chunk_index, chunk_hash, node_id)
-VALUES (?, ?, ?, ?)`
-	if _, err := r.db.ExecContext(ctx, q, loc.FileIDHash, loc.ChunkIndex, loc.ChunkHash, loc.NodeID); err != nil {
+INSERT INTO chunk_locations (file_id_hash, chunk_index, chunk_hash, node_id, is_recovery)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(file_id_hash, chunk_index, node_id) DO NOTHING`
+	if _, err := tx.ExecContext(ctx, q, loc.FileIDHash, loc.ChunkIndex, loc.ChunkHash, loc.NodeID, isRec); err != nil {
 		return fmt.Errorf("repository: add chunk location (%s, %d, %s): %w", loc.FileIDHash, loc.ChunkIndex, loc.NodeID, err)
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("repository: commit add chunk location (%s, %d, %s): %w", loc.FileIDHash, loc.ChunkIndex, loc.NodeID, err)
+	}
 	return nil
+}
+
+func (r *SQLiteMetadataRepository) RemoveChunkLocation(ctx context.Context, fileIDHash string, chunkIndex int, nodeID string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("repository: begin remove chunk location tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	const q = `DELETE FROM chunk_locations WHERE file_id_hash = ? AND chunk_index = ? AND node_id = ?`
+	if _, err := tx.ExecContext(ctx, q, fileIDHash, chunkIndex, nodeID); err != nil {
+		return fmt.Errorf("repository: remove chunk location (%s, %d, %s): %w", fileIDHash, chunkIndex, nodeID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("repository: commit remove chunk location (%s, %d, %s): %w", fileIDHash, chunkIndex, nodeID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteMetadataRepository) CountChunkRefsOnNode(ctx context.Context, nodeID, chunkHash string) (int, error) {
+	const q = `SELECT COUNT(*) FROM chunk_locations WHERE node_id = ? AND chunk_hash = ?`
+	var count int
+	if err := r.db.QueryRowContext(ctx, q, nodeID, chunkHash).Scan(&count); err != nil {
+		return 0, fmt.Errorf("repository: count chunk refs (%s, %s): %w", nodeID, chunkHash, err)
+	}
+	return count, nil
 }
 
 func (r *SQLiteMetadataRepository) FilesOnNode(ctx context.Context, nodeID string) ([]string, error) {

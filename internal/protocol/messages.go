@@ -53,3 +53,34 @@ type HealthResponse struct {
 type ErrorResponse struct {
 	Error string `json:"error"`
 }
+
+// GCSweepRequest instructs a Storage Node to delete local chunk files not present in
+// ActiveHashes whose disk modification time is older than MinAgeSeconds.
+type GCSweepRequest struct {
+	ActiveHashes  []string `json:"activeHashes"`
+	MinAgeSeconds int64    `json:"minAgeSeconds"`
+}
+
+// GCSweepResponse reports orphan chunks deleted and updated node capacity metrics.
+type GCSweepResponse struct {
+	DeletedChunks  int    `json:"deletedChunks"`
+	ReclaimedBytes int64  `json:"reclaimedBytes"`
+	ChunkCount     int    `json:"chunkCount"`
+	FreeBytes      uint64 `json:"freeBytes"`
+}
+
+// VerifyChunksRequest asks a Storage Node to recompute SHA-256 digests of the listed chunk hashes
+// on disk, removing any locally corrupted blobs before return-to-cluster rebalancing.
+type VerifyChunksRequest struct {
+	ChunkHashes []string `json:"chunkHashes"`
+}
+
+// VerifyChunksResponse reports which expected chunks passed SHA-256 verification, which were
+// corrupted (and deleted from disk), and which were missing, alongside fresh capacity metrics.
+type VerifyChunksResponse struct {
+	ValidHashes   []string `json:"validHashes"`
+	CorruptHashes []string `json:"corruptHashes"`
+	MissingHashes []string `json:"missingHashes"`
+	ChunkCount    int      `json:"chunkCount"`
+	FreeBytes     uint64   `json:"freeBytes"`
+}

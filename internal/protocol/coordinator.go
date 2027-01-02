@@ -15,6 +15,7 @@ const (
 	PathStatus        = "/status"
 	PathDashboard     = "/dashboard"
 	PathAPILogs       = "/api/logs"
+	PathAPIGC         = "/api/gc"
 	PathHealth        = "/health"
 )
 
@@ -177,4 +178,12 @@ type ShareInfo struct {
 // ListSharesResponse wraps the share grants for a single owned file.
 type ListSharesResponse struct {
 	Shares []ShareInfo `json:"shares"`
+}
+
+// CoordinatorGCResponse summarizes a cluster-wide orphan chunk garbage collection sweep.
+type CoordinatorGCResponse struct {
+	NodesSwept     int   `json:"nodesSwept"`
+	DeletedChunks  int   `json:"deletedChunks"`
+	ReclaimedBytes int64 `json:"reclaimedBytes"`
+	GraceSeconds   int64 `json:"graceSeconds"`
 }

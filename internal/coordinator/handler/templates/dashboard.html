@@ -729,7 +729,7 @@
         document.getElementById("insp-node-id").textContent = n.nodeId || "—";
         document.getElementById("insp-node-addr").textContent = n.address || "—";
         document.getElementById("insp-node-status").innerHTML = n.live
-          ? '<span class="badge badge-online">ONLINE</span>'
+          ? (n.status === "SUSPECT" ? '<span class="badge badge-warn">SUSPECT</span>' : '<span class="badge badge-online">ONLINE</span>')
           : '<span class="badge badge-offline">OFFLINE</span>';
         document.getElementById("insp-node-hb").textContent = "Last heartbeat: " + formatAge(n.lastHeartbeat);
         document.getElementById("insp-node-free").textContent = humanBytes(n.freeBytes);
@@ -830,7 +830,7 @@
           nodesTbody.innerHTML = nodes.map(function (n) {
             const pct = maxChunks > 0 ? Math.round(((n.chunkCount || 0) / maxChunks) * 100) : 0;
             const badge = n.live
-              ? '<span class="badge badge-online">ONLINE</span>'
+              ? (n.status === "SUSPECT" ? '<span class="badge badge-warn">SUSPECT</span>' : '<span class="badge badge-online">ONLINE</span>')
               : '<span class="badge badge-offline">OFFLINE</span>';
             return (
               '<tr class="clickable" data-node-id="' + escapeHtml(n.nodeId) + '">' +

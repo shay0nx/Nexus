@@ -16,8 +16,9 @@ import (
 type Topic string
 
 const (
-	TopicNodeDown Topic = "NodeDown"
-	TopicFileHot  Topic = "FileHot"
+	TopicNodeDown      Topic = "NodeDown"
+	TopicNodeRecovered Topic = "NodeRecovered"
+	TopicFileHot       Topic = "FileHot"
 )
 
 // Event is implemented by all messages dispatched over EventBus.
@@ -34,6 +35,16 @@ type NodeDownEvent struct {
 }
 
 func (NodeDownEvent) Topic() Topic { return TopicNodeDown }
+
+// NodeRecoveredEvent is published when a previously DOWN Storage Node returns ONLINE,
+// triggering SHA-256 return integrity verification and excess replica rebalancing.
+type NodeRecoveredEvent struct {
+	NodeID  string
+	Address string
+	TraceID string
+}
+
+func (NodeRecoveredEvent) Topic() Topic { return TopicNodeRecovered }
 
 // FileHotEvent is published when a file's access count triggers a higher replication target.
 type FileHotEvent struct {

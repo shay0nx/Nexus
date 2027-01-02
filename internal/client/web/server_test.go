@@ -65,7 +65,7 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 	reqNode := coordmw.RequireNodeToken(nodeToken)
 	coordMux := http.NewServeMux()
 	auth.NewHandler(authSvc, nil, coordLogger).Register(coordMux, reqAuth)
-	coordhandler.New(svc, coordLogger, coordhandler.WithLogStore(logStore), coordhandler.WithAuth(reqAuth, reqNode)).Register(coordMux)
+	coordhandler.New(svc, coordLogger, coordhandler.WithLogStore(logStore), coordhandler.WithAuth(reqAuth, reqNode), coordhandler.WithJWTSecret(jwtSecret)).Register(coordMux)
 	coordSrv := httptest.NewServer(coordmw.Chain(coordMux, coordmw.LoggingMiddleware(coordLogger)))
 	t.Cleanup(coordSrv.Close)
 
@@ -98,16 +98,23 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 	}, nil, vaultStore, nil)
 	h := webSrv.Handler()
 
-	// 1. GET / renders Login/Register view + 4-tab zero-build UI.
+	// 1. GET / renders Login/Register view, 4-tab zero-build UI, plain-HTTP copyToClipboard, and BFCache-safe OAuth.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /: expected 200, got %d", rec.Code)
 	}
-	for _, marker := range []string{"NEXUS Zero-Knowledge Sign In", "Upload &amp; Live Security Pipeline", "My Files (Local Vault)", "Node Review Dashboard", "Log Analytics"} {
-		if !strings.Contains(rec.Body.String(), marker) {
+	if !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Errorf("GET / expected Cache-Control: no-store, got %q", rec.Header().Get("Cache-Control"))
+	}
+	htmlBody := rec.Body.String()
+	for _, marker := range []string{"NEXUS Zero-Knowledge Sign In", "Upload &amp; Live Security Pipeline", "My Files (Local Vault)", "Node Review Dashboard", "Log Analytics", "copyToClipboard", "execCommand", "/auth/google/login", "pageshow"} {
+		if !strings.Contains(htmlBody, marker) {
 			t.Errorf("GET / HTML missing marker %q", marker)
 		}
+	}
+	if strings.Contains(htmlBody, `id="oauth-divider" style="display:none`) {
+		t.Errorf("GET / HTML must not hide #oauth-divider by default")
 	}
 
 	// Register user Alice & login Admin via the Client Web UI auth proxy.
@@ -283,5 +290,105 @@ func TestClientWebUIEndToEnd(t *testing.T) {
 	h.ServeHTTP(dashRec, dashReq)
 	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), `data-status-url="/api/cluster/status"`) {
 		t.Fatalf("expected rewritten embedded dashboard HTML, got code=%d", dashRec.Code)
+	}
+
+	// 9. Zero-Knowledge Token Sharing: Alice creates a share; Bob (and unauthenticated recipient)
+	// can decrypt & download via nxs1 token, while Bob still gets 404 on Alice's raw nexus1 token,
+	// and revocation immediately blocks subsequent downloads.
+	bobRegRec := httptest.NewRecorder()
+	h.ServeHTTP(bobRegRec, httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewBufferString(`{"email":"bob@web.local","password":"BobPassword123!"}`)))
+	if bobRegRec.Code != http.StatusCreated {
+		t.Fatalf("POST /auth/register bob: expected 201, got %d", bobRegRec.Code)
+	}
+	var bobAuth struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.NewDecoder(bobRegRec.Body).Decode(&bobAuth)
+
+	shareCreateReq := httptest.NewRequest(http.MethodPost, "/api/files/"+filesResp.Files[0].ID+"/shares", bytes.NewBufferString(`{"expiresInSeconds":3600}`))
+	shareCreateReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
+	shareCreateRec := httptest.NewRecorder()
+	h.ServeHTTP(shareCreateRec, shareCreateReq)
+	if shareCreateRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/files/{id}/shares: expected 201, got %d (%s)", shareCreateRec.Code, shareCreateRec.Body.String())
+	}
+	var shareResp struct {
+		ShareID    string `json:"shareId"`
+		ShareToken string `json:"shareToken"`
+	}
+	if err := json.NewDecoder(shareCreateRec.Body).Decode(&shareResp); err != nil {
+		t.Fatalf("decode share response: %v", err)
+	}
+	if !strings.HasPrefix(shareResp.ShareToken, "nxs1.") {
+		t.Fatalf("expected nxs1. delegated share token, got %q", shareResp.ShareToken)
+	}
+
+	// Bob still receives 404 on Alice's raw nexus1 owner token (owner isolation preserved).
+	bobRawReq := httptest.NewRequest(http.MethodGet, "/api/download-token?token="+filesResp.Files[0].ShareToken, nil)
+	bobRawReq.Header.Set("Authorization", "Bearer "+bobAuth.AccessToken)
+	bobRawRec := httptest.NewRecorder()
+	h.ServeHTTP(bobRawRec, bobRawReq)
+	if bobRawRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for bob on alice's raw owner token, got %d", bobRawRec.Code)
+	}
+
+	// Bob downloads Alice's file using the delegated nxs1 share token -> 200 OK with exact bytes.
+	bobShareReq := httptest.NewRequest(http.MethodGet, "/api/download-token?token="+shareResp.ShareToken, nil)
+	bobShareReq.Header.Set("Authorization", "Bearer "+bobAuth.AccessToken)
+	bobShareRec := httptest.NewRecorder()
+	h.ServeHTTP(bobShareRec, bobShareReq)
+	if bobShareRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for bob on nxs1 share token, got %d (%s)", bobShareRec.Code, bobShareRec.Body.String())
+	}
+	if !bytes.Equal(bobShareRec.Body.Bytes(), originalData) {
+		t.Fatalf("shared download bytes mismatch: got %d B, want %d B", bobShareRec.Body.Len(), len(originalData))
+	}
+
+	// Unauthenticated link recipient can also download via nxs1 share token (using Coordinator's 5m RoleShare token).
+	anonShareRec := httptest.NewRecorder()
+	h.ServeHTTP(anonShareRec, httptest.NewRequest(http.MethodGet, "/api/download-token?token="+shareResp.ShareToken, nil))
+	if anonShareRec.Code != http.StatusOK || !bytes.Equal(anonShareRec.Body.Bytes(), originalData) {
+		t.Fatalf("expected 200 and matching bytes for unauthenticated nxs1 share download, got %d", anonShareRec.Code)
+	}
+
+	// Alice revokes the share -> Bob gets 404 on subsequent download attempts.
+	revokeReq := httptest.NewRequest(http.MethodDelete, "/api/shares/"+shareResp.ShareID, nil)
+	revokeReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
+	revokeRec := httptest.NewRecorder()
+	h.ServeHTTP(revokeRec, revokeReq)
+	if revokeRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/shares/{shareId}: expected 204, got %d", revokeRec.Code)
+	}
+
+	bobAfterRevokeReq := httptest.NewRequest(http.MethodGet, "/api/download-token?token="+shareResp.ShareToken, nil)
+	bobAfterRevokeReq.Header.Set("Authorization", "Bearer "+bobAuth.AccessToken)
+	bobAfterRevokeRec := httptest.NewRecorder()
+	h.ServeHTTP(bobAfterRevokeRec, bobAfterRevokeReq)
+	if bobAfterRevokeRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after share revocation, got %d", bobAfterRevokeRec.Code)
+	}
+
+	// 10. POST /api/cluster/gc is admin-only (403 for regular user, 200 for admin) and protects active chunks.
+	userGCReq := httptest.NewRequest(http.MethodPost, "/api/cluster/gc", nil)
+	userGCReq.Header.Set("Authorization", "Bearer "+aliceAuth.AccessToken)
+	userGCRec := httptest.NewRecorder()
+	h.ServeHTTP(userGCRec, userGCReq)
+	if userGCRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/cluster/gc as user: expected 403, got %d", userGCRec.Code)
+	}
+
+	adminGCReq := httptest.NewRequest(http.MethodPost, "/api/cluster/gc", nil)
+	adminGCReq.Header.Set("Authorization", "Bearer "+adminAuth.AccessToken)
+	adminGCRec := httptest.NewRecorder()
+	h.ServeHTTP(adminGCRec, adminGCReq)
+	if adminGCRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cluster/gc as admin: expected 200, got %d (%s)", adminGCRec.Code, adminGCRec.Body.String())
+	}
+	var gcResp protocol.CoordinatorGCResponse
+	if err := json.NewDecoder(adminGCRec.Body).Decode(&gcResp); err != nil {
+		t.Fatalf("decode /api/cluster/gc response: %v", err)
+	}
+	if gcResp.NodesSwept != 2 || gcResp.DeletedChunks != 0 {
+		t.Fatalf("expected 2 nodes swept and 0 active chunks deleted, got %+v", gcResp)
 	}
 }
