@@ -77,6 +77,12 @@ type ChunkGarbageCollector interface {
 }
 
 // [SADP: SRP & ISP]
+// ChunkVerifier recomputes SHA-256 digests for expected chunks on disk, purging corrupted blobs.
+type ChunkVerifier interface {
+	VerifyChunks(ctx context.Context, hashes []string) (valid, corrupt, missing []string, err error)
+}
+
+// [SADP: SRP & ISP]
 // ChunkStore composes the segregated reader, writer, and stats contracts.
 type ChunkStore interface {
 	ChunkReader
@@ -94,6 +100,7 @@ type DiskChunkStore struct {
 var (
 	_ ChunkStore            = (*DiskChunkStore)(nil)
 	_ ChunkGarbageCollector = (*DiskChunkStore)(nil)
+	_ ChunkVerifier         = (*DiskChunkStore)(nil)
 )
 
 // NewDiskChunkStore ensures dir exists with 0700 permissions and returns a DiskChunkStore.
@@ -294,4 +301,44 @@ func (s *DiskChunkStore) SweepOrphans(ctx context.Context, activeHashes map[stri
 		res.ReclaimedBytes += info.Size()
 	}
 	return res, nil
+}
+
+// VerifyChunks recomputes the SHA-256 digest of each requested chunk hash on disk.
+// Any chunk whose on-disk bytes fail SHA-256 verification is deleted immediately and reported in corrupt.
+func (s *DiskChunkStore) VerifyChunks(ctx context.Context, hashes []string) (valid, corrupt, missing []string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	for _, h := range hashes {
+		if err := ctx.Err(); err != nil {
+			return valid, corrupt, missing, err
+		}
+		if !ValidHash(h) {
+			return nil, nil, nil, fmt.Errorf("%w: %q", ErrInvalidHash, h)
+		}
+		fullPath := s.pathFor(h)
+		f, openErr := os.Open(fullPath)
+		if openErr != nil {
+			if os.IsNotExist(openErr) {
+				missing = append(missing, h)
+				continue
+			}
+			return valid, corrupt, missing, fmt.Errorf("store: open chunk %s for verify: %w", h, openErr)
+		}
+
+		hasher := sha256.New()
+		_, copyErr := io.Copy(hasher, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return valid, corrupt, missing, fmt.Errorf("store: hash chunk %s for verify: %w", h, copyErr)
+		}
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual == h {
+			valid = append(valid, h)
+		} else {
+			_ = os.Remove(fullPath)
+			corrupt = append(corrupt, h)
+		}
+	}
+	return valid, corrupt, missing, nil
 }

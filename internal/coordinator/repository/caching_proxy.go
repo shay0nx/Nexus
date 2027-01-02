@@ -155,6 +155,15 @@ func (p *CachingMetadataProxy) AddChunkLocation(ctx context.Context, loc model.C
 	return nil
 }
 
+// RemoveChunkLocation delegates to inner and invalidates the cached entry on success.
+func (p *CachingMetadataProxy) RemoveChunkLocation(ctx context.Context, fileIDHash string, chunkIndex int, nodeID string) error {
+	if err := p.MetadataRepository.RemoveChunkLocation(ctx, fileIDHash, chunkIndex, nodeID); err != nil {
+		return err
+	}
+	p.invalidateOne(fileIDHash)
+	return nil
+}
+
 // SetNodeStatus delegates to inner and invalidates all cached entries because node liveness
 // is embedded inside every cached FileLocations snapshot.
 func (p *CachingMetadataProxy) SetNodeStatus(ctx context.Context, nodeID string, s model.NodeStatus) error {
@@ -211,6 +220,12 @@ func cloneFileLocations(in model.FileLocations) model.FileLocations {
 			if ch.Nodes != nil {
 				out.Chunks[i].Nodes = make([]model.Node, len(ch.Nodes))
 				copy(out.Chunks[i].Nodes, ch.Nodes)
+			}
+			if ch.RecoveryNodes != nil {
+				out.Chunks[i].RecoveryNodes = make(map[string]bool, len(ch.RecoveryNodes))
+				for k, v := range ch.RecoveryNodes {
+					out.Chunks[i].RecoveryNodes[k] = v
+				}
 			}
 		}
 	}

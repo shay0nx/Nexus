@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -17,18 +18,27 @@ const maxAuthBodyBytes int64 = 16 << 10 // 16 KiB
 // Handler exposes HTTP authentication endpoints (/auth/register, /auth/login, /auth/refresh,
 // /auth/logout, /auth/me, and optional /auth/google/login + /auth/google/callback).
 type Handler struct {
-	svc    *Service
-	google *GoogleOAuthProvider
-	logger *observability.Logger
+	svc      *Service
+	google   *GoogleOAuthProvider
+	logger   *observability.Logger
+	webUIURL string
 }
 
 // NewHandler constructs an auth HTTP Handler.
 func NewHandler(svc *Service, google *GoogleOAuthProvider, logger *observability.Logger) *Handler {
 	return &Handler{
-		svc:    svc,
-		google: google,
-		logger: logger,
+		svc:      svc,
+		google:   google,
+		logger:   logger,
+		webUIURL: strings.TrimRight(strings.TrimSpace(os.Getenv(EnvWebUIURL)), "/"),
 	}
+}
+
+func (h *Handler) resolveWebUIURL() string {
+	if h.webUIURL != "" {
+		return h.webUIURL
+	}
+	return strings.TrimRight(strings.TrimSpace(os.Getenv(EnvWebUIURL)), "/")
 }
 
 // Register mounts all /auth/* endpoints onto mux. requireAuth wraps GET /auth/me.
@@ -183,6 +193,7 @@ func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		writeAuthJSON(w, http.StatusServiceUnavailable, protocol.ErrorResponse{Error: "Google OAuth is not configured"})
 		return
 	}
+	webUIURL := h.resolveWebUIURL()
 	if errParam := strings.TrimSpace(r.URL.Query().Get("error")); errParam != "" {
 		http.SetCookie(w, &http.Cookie{
 			Name:     CookieOAuthState,
@@ -195,7 +206,7 @@ func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		})
 		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		w.Header().Set("Pragma", "no-cache")
-		http.Redirect(w, r, "/?oauth_error="+url.QueryEscape(errParam), http.StatusFound)
+		http.Redirect(w, r, webUIURL+"/?oauth_error="+url.QueryEscape(errParam), http.StatusFound)
 		return
 	}
 	stateCookie, err := r.Cookie(CookieOAuthState)
@@ -232,7 +243,7 @@ func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	})
 	setAuthCookies(w, r, pair, h.svc.accessTTL, h.svc.refreshTTL)
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, webUIURL+"/", http.StatusFound)
 }
 
 func setAuthCookies(w http.ResponseWriter, r *http.Request, pair TokenPair, accessTTL, refreshTTL time.Duration) {

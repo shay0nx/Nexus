@@ -32,6 +32,7 @@ NEXUS_BOOTSTRAP_ADMIN_EMAIL="admin@nexus.local"
 NEXUS_BOOTSTRAP_ADMIN_PASSWORD="ChangeMeAdmin!2026"
 
 # Optional Google OAuth 2.0 (uncomment and fill in your credentials to enable)
+NEXUS_WEB_UI_URL="http://172-198-162-125.nip.io:8090"
 # GOOGLE_CLIENT_ID=""
 # GOOGLE_CLIENT_SECRET=""
 # GOOGLE_REDIRECT_URL="http://172-198-162-125.nip.io:8080/auth/google/callback"

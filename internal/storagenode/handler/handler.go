@@ -67,6 +67,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /chunks/{hash}", h.handlePutChunk)
 	mux.HandleFunc("GET /chunks/{hash}", h.handleGetChunk)
 	mux.HandleFunc("DELETE /chunks/{hash}", h.handleDeleteChunk)
+	mux.HandleFunc("POST /chunks/verify", h.handleVerifyChunks)
 	mux.HandleFunc("POST /replicate", h.handleReplicate)
 	mux.HandleFunc("POST /gc", h.handleGC)
 	mux.HandleFunc("GET /health", h.handleHealth)
@@ -307,6 +308,63 @@ func (h *Handler) handleGC(w http.ResponseWriter, r *http.Request) {
 		ReclaimedBytes: res.ReclaimedBytes,
 		ChunkCount:     count,
 		FreeBytes:      freeBytes,
+	})
+}
+
+func (h *Handler) handleVerifyChunks(w http.ResponseWriter, r *http.Request) {
+	verifier, ok := h.store.(store.ChunkVerifier)
+	if !ok {
+		writeJSON(w, http.StatusNotImplemented, protocol.ErrorResponse{Error: "store does not support chunk verification"})
+		return
+	}
+
+	limited := http.MaxBytesReader(w, r.Body, maxGCRequestBytes)
+	defer limited.Close()
+
+	var req protocol.VerifyChunksRequest
+	if err := json.NewDecoder(limited).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "invalid JSON request body"})
+		return
+	}
+	for _, hash := range req.ChunkHashes {
+		if !store.ValidHash(hash) {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "invalid chunk hash in chunkHashes"})
+			return
+		}
+	}
+
+	valid, corrupt, missing, err := verifier.VerifyChunks(r.Context(), req.ChunkHashes)
+	if err != nil {
+		if h.logger != nil {
+			h.logger.Error(r.Context(), "chunk integrity verification failed", "error", err.Error())
+		}
+		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "chunk integrity verification failed"})
+		return
+	}
+
+	count, err := h.store.Count()
+	if err != nil && h.logger != nil {
+		h.logger.Warn(r.Context(), "failed to count chunks after verify", "error", err.Error())
+	}
+	freeBytes, err := h.store.FreeBytes()
+	if err != nil && h.logger != nil {
+		h.logger.Warn(r.Context(), "failed to read free disk space after verify", "error", err.Error())
+	}
+
+	if h.logger != nil && (len(corrupt) > 0 || len(missing) > 0) {
+		h.logger.Warn(r.Context(), "chunk integrity verification found issues",
+			"validCount", len(valid),
+			"corruptCount", len(corrupt),
+			"missingCount", len(missing),
+		)
+	}
+
+	writeJSON(w, http.StatusOK, protocol.VerifyChunksResponse{
+		ValidHashes:   valid,
+		CorruptHashes: corrupt,
+		MissingHashes: missing,
+		ChunkCount:    count,
+		FreeBytes:     freeBytes,
 	})
 }
 

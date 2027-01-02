@@ -20,6 +20,7 @@ type AppConfig struct {
 	MinReplicas      int
 	MaxReplicas      int
 	HotThresholds    []int
+	SuspectTimeout   time.Duration
 	HeartbeatTimeout time.Duration
 	MonitorInterval  time.Duration
 	GCInterval       time.Duration
@@ -39,7 +40,8 @@ func Defaults() AppConfig {
 		MinReplicas:      2,
 		MaxReplicas:      4,
 		HotThresholds:    []int{5, 15, 30},
-		HeartbeatTimeout: 15 * time.Second,
+		SuspectTimeout:   30 * time.Second,
+		HeartbeatTimeout: 5 * time.Minute,
 		MonitorInterval:  2 * time.Second,
 		GCInterval:       2 * time.Minute,
 		GCGracePeriod:    15 * time.Minute,

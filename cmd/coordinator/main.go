@@ -44,7 +44,8 @@ func main() {
 	minReplicas := flag.Int("min-replicas", defs.MinReplicas, "minimum target replicas per chunk")
 	maxReplicas := flag.Int("max-replicas", defs.MaxReplicas, "maximum target replicas per chunk")
 	hotThresholdsStr := flag.String("hot-thresholds", "5,15,30", "comma-separated access_count thresholds for adaptive scale-up")
-	heartbeatTimeout := flag.Duration("heartbeat-timeout", defs.HeartbeatTimeout, "duration after which a silent node is marked DOWN")
+	suspectTimeout := flag.Duration("suspect-timeout", defs.SuspectTimeout, "duration after which a silent node is marked SUSPECT (debounce before DOWN)")
+	heartbeatTimeout := flag.Duration("heartbeat-timeout", defs.HeartbeatTimeout, "duration after which a silent node is marked DOWN and re-replicated")
 	monitorInterval := flag.Duration("monitor-interval", defs.MonitorInterval, "background health monitor and reconcile interval")
 	gcInterval := flag.Duration("gc-interval", defs.GCInterval, "background orphan chunk garbage collection sweep interval")
 	gcGrace := flag.Duration("gc-grace", defs.GCGracePeriod, "minimum age before unreferenced chunks on disk are eligible for GC")
@@ -92,6 +93,7 @@ func main() {
 		MinReplicas:      *minReplicas,
 		MaxReplicas:      *maxReplicas,
 		HotThresholds:    thresholds,
+		SuspectTimeout:   *suspectTimeout,
 		HeartbeatTimeout: *heartbeatTimeout,
 		MonitorInterval:  *monitorInterval,
 		GCInterval:       *gcInterval,
@@ -140,6 +142,7 @@ func main() {
 	svc := service.New(repo, strategy, bus, nodeClient, logger, service.Config{
 		MinReplicas:      cfg.MinReplicas,
 		MaxReplicas:      cfg.MaxReplicas,
+		SuspectTimeout:   cfg.SuspectTimeout,
 		HeartbeatTimeout: cfg.HeartbeatTimeout,
 		MonitorInterval:  cfg.MonitorInterval,
 		GCInterval:       cfg.GCInterval,

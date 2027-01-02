@@ -731,7 +731,11 @@ func (s *Server) handleProxyLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProxyGC(w http.ResponseWriter, r *http.Request) {
-	s.proxyCoordinatorMethodJSON(w, r, http.MethodPost, s.cfg.CoordinatorURL+protocol.PathAPIGC)
+	target := s.cfg.CoordinatorURL + protocol.PathAPIGC
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	s.proxyCoordinatorMethodJSON(w, r, http.MethodPost, target)
 }
 
 // handleProxyDashboard embeds the Coordinator's read-only /dashboard HTML view and rewrites

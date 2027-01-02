@@ -38,7 +38,8 @@ import (
 const (
 	defaultMinReplicas      = 2
 	defaultMaxReplicas      = 4
-	defaultHeartbeatTimeout = 15 * time.Second
+	defaultSuspectTimeout   = 30 * time.Second
+	defaultHeartbeatTimeout = 5 * time.Minute
 	defaultMonitorInterval  = 2 * time.Second
 	defaultGCInterval       = 2 * time.Minute
 	defaultGCGracePeriod    = 15 * time.Minute
@@ -56,6 +57,7 @@ var (
 type Config struct {
 	MinReplicas      int
 	MaxReplicas      int
+	SuspectTimeout   time.Duration
 	HeartbeatTimeout time.Duration
 	MonitorInterval  time.Duration
 	GCInterval       time.Duration
@@ -184,6 +186,16 @@ func New(
 	if cfg.HeartbeatTimeout <= 0 {
 		cfg.HeartbeatTimeout = defaultHeartbeatTimeout
 	}
+	if cfg.SuspectTimeout <= 0 {
+		if cfg.HeartbeatTimeout > defaultSuspectTimeout {
+			cfg.SuspectTimeout = defaultSuspectTimeout
+		} else {
+			cfg.SuspectTimeout = cfg.HeartbeatTimeout / 2
+		}
+	}
+	if cfg.SuspectTimeout >= cfg.HeartbeatTimeout {
+		cfg.SuspectTimeout = cfg.HeartbeatTimeout / 2
+	}
 	if cfg.MonitorInterval <= 0 {
 		cfg.MonitorInterval = defaultMonitorInterval
 	}
@@ -209,10 +221,17 @@ func New(
 }
 
 func (s *CoordinatorService) isLive(n model.Node) bool {
-	if n.Status != model.NodeUp {
+	if n.Status != model.NodeUp && n.Status != model.NodeSuspect {
 		return false
 	}
 	return s.now().UTC().Sub(n.LastHeartbeat.UTC()) <= s.cfg.HeartbeatTimeout
+}
+
+func (s *CoordinatorService) isHealthyForPlacement(n model.Node) bool {
+	if n.Status != model.NodeUp {
+		return false
+	}
+	return s.now().UTC().Sub(n.LastHeartbeat.UTC()) <= s.cfg.SuspectTimeout
 }
 
 func (s *CoordinatorService) liveNodesByCapacity(ctx context.Context) ([]model.Node, error) {
@@ -222,7 +241,7 @@ func (s *CoordinatorService) liveNodesByCapacity(ctx context.Context) ([]model.N
 	}
 	live := make([]model.Node, 0, len(all))
 	for _, n := range all {
-		if s.isLive(n) {
+		if s.isHealthyForPlacement(n) {
 			live = append(live, n)
 		}
 	}
@@ -271,7 +290,8 @@ func (s *CoordinatorService) RegisterNode(ctx context.Context, id, address strin
 }
 
 // Heartbeat updates a Storage Node's liveness timestamp and capacity metrics.
-// If the node was previously marked DOWN, it transitions back to UP.
+//   - SUSPECT -> UP clears the debounce state silently without unnecessary re-replication.
+//   - DOWN -> UP marks the node UP and publishes NodeRecoveredEvent for SHA-256 verification and rebalancing.
 func (s *CoordinatorService) Heartbeat(ctx context.Context, id string, free uint64, chunks int) error {
 	if id == "" {
 		return fmt.Errorf("%w: nodeId must not be empty", ErrInvalidInput)
@@ -280,15 +300,37 @@ func (s *CoordinatorService) Heartbeat(ctx context.Context, id string, free uint
 	if err != nil {
 		return err
 	}
-	if n.Status == model.NodeDown {
+	if err := s.repo.UpdateHeartbeat(ctx, id, free, chunks, s.now().UTC()); err != nil {
+		return err
+	}
+	switch n.Status {
+	case model.NodeSuspect:
 		if err := s.repo.SetNodeStatus(ctx, id, model.NodeUp); err != nil {
 			return err
 		}
 		if s.logger != nil {
+			s.logger.Info(ctx, "node cleared suspect state", "nodeId", id, "address", n.Address)
+		}
+	case model.NodeDown:
+		if err := s.repo.SetNodeStatus(ctx, id, model.NodeUp); err != nil {
+			return err
+		}
+		traceID := observability.TraceIDFromContext(ctx)
+		if traceID == "" {
+			traceID = observability.NewTraceID()
+		}
+		if s.logger != nil {
 			s.logger.Info(ctx, "node recovered", "nodeId", id, "address", n.Address)
 		}
+		if s.bus != nil {
+			s.bus.Publish(ctx, events.NodeRecoveredEvent{
+				NodeID:  id,
+				Address: n.Address,
+				TraceID: traceID,
+			})
+		}
 	}
-	return s.repo.UpdateHeartbeat(ctx, id, free, chunks, s.now().UTC())
+	return nil
 }
 
 // ListNodes returns all registered Storage Nodes.
@@ -643,6 +685,9 @@ func (s *CoordinatorService) resolveFileView(ctx context.Context, locs model.Fil
 				liveNodes = append(liveNodes, candidate)
 			}
 		}
+		sort.SliceStable(liveNodes, func(i, j int) bool {
+			return liveNodes[i].Status == model.NodeUp && liveNodes[j].Status != model.NodeUp
+		})
 		if len(liveNodes) == 0 && s.logger != nil {
 			logCtx := observability.ContextWithFileID(ctx, fileIDHash)
 			s.logger.Warn(logCtx, "chunk lookup returned zero live replicas",
@@ -884,10 +929,20 @@ func (s *CoordinatorService) RunGC(ctx context.Context) {
 // SweepOrphanChunks queries SQLite for each live Storage Node's referenced chunk hashes and instructs
 // the node to remove any unreferenced chunk files older than GCGracePeriod, updating capacity metrics.
 func (s *CoordinatorService) SweepOrphanChunks(ctx context.Context) (GCSummaryView, error) {
+	return s.SweepOrphanChunksWithGrace(ctx, s.cfg.GCGracePeriod)
+}
+
+// SweepOrphanChunksWithGrace performs a cluster-wide orphan chunk sweep using the caller-specified
+// grace period (e.g. 0 for an immediate admin-triggered force sweep; 15m for the background ticker).
+func (s *CoordinatorService) SweepOrphanChunksWithGrace(ctx context.Context, grace time.Duration) (GCSummaryView, error) {
 	s.gcMu.Lock()
 	defer s.gcMu.Unlock()
 
-	summary := GCSummaryView{GracePeriod: s.cfg.GCGracePeriod}
+	if grace < 0 {
+		grace = 0
+	}
+
+	summary := GCSummaryView{GracePeriod: grace}
 	gcClient, ok := s.nodes.(NodeGCClient)
 	if !ok {
 		return summary, nil
@@ -925,7 +980,7 @@ func (s *CoordinatorService) SweepOrphanChunks(ctx context.Context) (GCSummaryVi
 			}
 		}
 
-		resp, err := gcClient.SweepGC(ctx, n.Address, activeHashes, s.cfg.GCGracePeriod)
+		resp, err := gcClient.SweepGC(ctx, n.Address, activeHashes, grace)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn(ctx, "gc sweep failed on storage node", "nodeId", n.ID, "address", n.Address, "error", err.Error())
@@ -935,6 +990,15 @@ func (s *CoordinatorService) SweepOrphanChunks(ctx context.Context) (GCSummaryVi
 
 		if err := s.repo.UpdateNodeCapacity(ctx, n.ID, resp.FreeBytes, resp.ChunkCount); err != nil && s.logger != nil {
 			s.logger.Warn(ctx, "gc failed to update node capacity metrics", "nodeId", n.ID, "error", err.Error())
+		}
+
+		if s.logger != nil && resp.DeletedChunks > 0 {
+			s.logger.Info(ctx, "gc swept storage node",
+				"nodeId", n.ID,
+				"deletedChunks", resp.DeletedChunks,
+				"reclaimedBytes", resp.ReclaimedBytes,
+				"graceSeconds", int64(grace.Seconds()),
+			)
 		}
 
 		summary.NodesSwept++
@@ -948,8 +1012,9 @@ func (s *CoordinatorService) SweepOrphanChunks(ctx context.Context) (GCSummaryVi
 			"deletedChunks", summary.DeletedChunks,
 			"reclaimedBytes", summary.ReclaimedBytes,
 			"graceSeconds", int64(summary.GracePeriod.Seconds()),
+			"force", grace == 0,
 		}
-		if summary.DeletedChunks > 0 {
+		if summary.DeletedChunks > 0 || grace == 0 {
 			s.logger.Info(ctx, "orphan chunk gc sweep completed", args...)
 		} else {
 			s.logger.Debug(ctx, "orphan chunk gc sweep completed", args...)
@@ -959,7 +1024,9 @@ func (s *CoordinatorService) SweepOrphanChunks(ctx context.Context) (GCSummaryVi
 }
 
 func (s *CoordinatorService) monitorTick(ctx context.Context) {
-	// 1. Detect nodes whose last heartbeat exceeded HeartbeatTimeout.
+	// 1. Debounced failure detection:
+	//    - UP -> SUSPECT after SuspectTimeout (e.g. 30s) without triggering premature re-replication.
+	//    - UP/SUSPECT -> DOWN after HeartbeatTimeout (e.g. 5m), publishing NodeDownEvent for self-healing.
 	nodes, err := s.repo.ListNodes(ctx)
 	if err != nil {
 		if s.logger != nil {
@@ -968,8 +1035,11 @@ func (s *CoordinatorService) monitorTick(ctx context.Context) {
 		return
 	}
 
+	now := s.now().UTC()
 	for _, n := range nodes {
-		if n.Status == model.NodeUp && !s.isLive(n) {
+		elapsed := now.Sub(n.LastHeartbeat.UTC())
+		switch {
+		case elapsed > s.cfg.HeartbeatTimeout && n.Status != model.NodeDown:
 			if err := s.repo.SetNodeStatus(ctx, n.ID, model.NodeDown); err != nil {
 				if s.logger != nil {
 					s.logger.Warn(ctx, "monitor failed to mark node down", "nodeId", n.ID, "error", err.Error())
@@ -979,7 +1049,12 @@ func (s *CoordinatorService) monitorTick(ctx context.Context) {
 			traceID := observability.NewTraceID()
 			evCtx := observability.ContextWithTraceID(ctx, traceID)
 			if s.logger != nil {
-				s.logger.Warn(evCtx, "node down", "nodeId", n.ID, "address", n.Address, "lastHeartbeat", n.LastHeartbeat.UTC().Format(time.RFC3339))
+				s.logger.Warn(evCtx, "node down",
+					"nodeId", n.ID,
+					"address", n.Address,
+					"lastHeartbeat", n.LastHeartbeat.UTC().Format(time.RFC3339),
+					"silentSeconds", int64(elapsed.Seconds()),
+				)
 			}
 			if s.bus != nil {
 				s.bus.Publish(evCtx, events.NodeDownEvent{
@@ -989,10 +1064,26 @@ func (s *CoordinatorService) monitorTick(ctx context.Context) {
 					TraceID:       traceID,
 				})
 			}
+
+		case elapsed > s.cfg.SuspectTimeout && n.Status == model.NodeUp:
+			if err := s.repo.SetNodeStatus(ctx, n.ID, model.NodeSuspect); err != nil {
+				if s.logger != nil {
+					s.logger.Warn(ctx, "monitor failed to mark node suspect", "nodeId", n.ID, "error", err.Error())
+				}
+				continue
+			}
+			if s.logger != nil {
+				s.logger.Warn(ctx, "node suspect",
+					"nodeId", n.ID,
+					"address", n.Address,
+					"lastHeartbeat", n.LastHeartbeat.UTC().Format(time.RFC3339),
+					"silentSeconds", int64(elapsed.Seconds()),
+				)
+			}
 		}
 	}
 
-	// 2. Reconcile files stuck in UNDER_REPLICATED or orphaned REPAIRING (e.g., after a restart).
+	// 2. Reconcile files stuck in UNDER_REPLICATED/REPAIRING or any file whose online_replicas < min(target, minReplicas).
 	files, err := s.repo.ListFiles(ctx)
 	if err != nil {
 		if s.logger != nil {
@@ -1001,10 +1092,32 @@ func (s *CoordinatorService) monitorTick(ctx context.Context) {
 		return
 	}
 	for _, f := range files {
-		if f.HealthState == string(state.UnderReplicated) || f.HealthState == string(state.Repairing) {
-			if _, inFlight := s.repairing.Load(f.FileIDHash); inFlight {
-				continue
+		if _, inFlight := s.repairing.Load(f.FileIDHash); inFlight {
+			continue
+		}
+		needsRepair := f.HealthState == string(state.UnderReplicated) || f.HealthState == string(state.Repairing)
+		if !needsRepair {
+			locs, lerr := s.repo.GetFileLocations(ctx, f.FileIDHash)
+			if lerr == nil {
+				required := f.TargetReplicas
+				if required < s.cfg.MinReplicas {
+					required = s.cfg.MinReplicas
+				}
+				for _, ch := range locs.Chunks {
+					online := 0
+					for _, n := range ch.Nodes {
+						if s.isLive(n) {
+							online++
+						}
+					}
+					if online < required {
+						needsRepair = true
+						break
+					}
+				}
 			}
+		}
+		if needsRepair {
 			fileCtx := observability.ContextWithFileID(ctx, f.FileIDHash)
 			if err := s.repairFile(fileCtx, f.FileIDHash); err != nil && s.logger != nil {
 				s.logger.Warn(fileCtx, "reconcile repair failed", "error", err.Error())
@@ -1034,6 +1147,10 @@ func (s *CoordinatorService) HandleNodeDown(ctx context.Context, nodeID string) 
 			continue
 		}
 
+		required := locs.File.TargetReplicas
+		if required < s.cfg.MinReplicas {
+			required = s.cfg.MinReplicas
+		}
 		under := false
 		for _, ch := range locs.Chunks {
 			liveCount := 0
@@ -1042,7 +1159,7 @@ func (s *CoordinatorService) HandleNodeDown(ctx context.Context, nodeID string) 
 					liveCount++
 				}
 			}
-			if liveCount < locs.File.TargetReplicas {
+			if liveCount < required {
 				under = true
 				break
 			}
@@ -1077,6 +1194,191 @@ func (s *CoordinatorService) HandleNodeDown(ctx context.Context, nodeID string) 
 		}
 	}
 	return firstErr
+}
+
+// HandleNodeRecovered verifies SHA-256 integrity of all chunks expected on a returning Storage Node
+// BEFORE trimming any excess replicas (online_replicas > max_replicas) without dropping below min_replicas.
+func (s *CoordinatorService) HandleNodeRecovered(ctx context.Context, nodeID string) error {
+	node, err := s.repo.GetNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	if !s.isLive(node) {
+		return nil
+	}
+
+	nodeChunks, err := s.repo.ChunksOnNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	if len(nodeChunks) == 0 {
+		return nil
+	}
+
+	uniqueHashes := make([]string, 0, len(nodeChunks))
+	seenHash := make(map[string]struct{}, len(nodeChunks))
+	affectedFiles := make([]string, 0)
+	seenFile := make(map[string]struct{})
+	for _, ch := range nodeChunks {
+		if _, dup := seenHash[ch.ChunkHash]; !dup {
+			seenHash[ch.ChunkHash] = struct{}{}
+			uniqueHashes = append(uniqueHashes, ch.ChunkHash)
+		}
+		if _, dup := seenFile[ch.FileIDHash]; !dup {
+			seenFile[ch.FileIDHash] = struct{}{}
+			affectedFiles = append(affectedFiles, ch.FileIDHash)
+		}
+	}
+
+	// Step 1: Verify SHA-256 integrity of all expected chunks on the returning node first.
+	// Never trim peer replicas if the returning node's integrity cannot be confirmed.
+	maint, hasMaint := s.nodes.(NodeMaintenanceClient)
+	if hasMaint && len(uniqueHashes) > 0 {
+		verifyResp, err := maint.VerifyChunks(ctx, node.Address, uniqueHashes)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn(ctx, "return integrity verification failed; deferring rebalance",
+					"nodeId", nodeID,
+					"address", node.Address,
+					"error", err.Error(),
+				)
+			}
+			return err
+		}
+
+		badHashes := make(map[string]struct{}, len(verifyResp.CorruptHashes)+len(verifyResp.MissingHashes))
+		for _, h := range verifyResp.CorruptHashes {
+			badHashes[h] = struct{}{}
+		}
+		for _, h := range verifyResp.MissingHashes {
+			badHashes[h] = struct{}{}
+		}
+		for _, ch := range nodeChunks {
+			if _, bad := badHashes[ch.ChunkHash]; bad {
+				if err := s.repo.RemoveChunkLocation(ctx, ch.FileIDHash, ch.ChunkIndex, nodeID); err != nil && s.logger != nil {
+					s.logger.Warn(ctx, "failed to remove invalid chunk location on returning node",
+						"nodeId", nodeID, "fileId", ch.FileIDHash, "chunkIndex", ch.ChunkIndex, "error", err.Error(),
+					)
+				}
+			}
+		}
+		if err := s.repo.UpdateNodeCapacity(ctx, nodeID, verifyResp.FreeBytes, verifyResp.ChunkCount); err != nil && s.logger != nil {
+			s.logger.Warn(ctx, "failed to update capacity after return verification", "nodeId", nodeID, "error", err.Error())
+		}
+		if s.logger != nil {
+			s.logger.Info(ctx, "returning node SHA-256 integrity check completed",
+				"nodeId", nodeID,
+				"validChunks", len(verifyResp.ValidHashes),
+				"corruptChunks", len(verifyResp.CorruptHashes),
+				"missingChunks", len(verifyResp.MissingHashes),
+			)
+		}
+	}
+
+	// Step 2: Rebalance affected files — trim excess replicas where online_replicas > max_replicas
+	// (never dropping below min_replicas), preferring temporary recovery replicas and fullest disks.
+	var firstErr error
+	for _, fileIDHash := range affectedFiles {
+		fileCtx := observability.ContextWithFileID(ctx, fileIDHash)
+		needsRepair, err := s.rebalanceFile(fileCtx, fileIDHash, maint, hasMaint)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if needsRepair {
+			if err := s.repairFile(fileCtx, fileIDHash); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func (s *CoordinatorService) rebalanceFile(ctx context.Context, fileIDHash string, maint NodeMaintenanceClient, hasMaint bool) (bool, error) {
+	if _, loaded := s.repairing.LoadOrStore(fileIDHash, struct{}{}); loaded {
+		return false, nil
+	}
+	defer s.repairing.Delete(fileIDHash)
+
+	locs, err := s.repo.GetFileLocations(ctx, fileIDHash)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	floor := s.cfg.MinReplicas
+	if locs.File.TargetReplicas > floor {
+		floor = locs.File.TargetReplicas
+	}
+	if floor > s.cfg.MaxReplicas {
+		floor = s.cfg.MaxReplicas
+	}
+
+	needsRepair := false
+	for _, ch := range locs.Chunks {
+		online := make([]model.Node, 0, len(ch.Nodes))
+		for _, n := range ch.Nodes {
+			if s.isLive(n) {
+				online = append(online, n)
+			}
+		}
+		if len(online) < floor {
+			needsRepair = true
+			continue
+		}
+		if len(online) <= s.cfg.MaxReplicas {
+			continue
+		}
+
+		// Prefer removing temporary recovery replicas first, then fullest disks (lowest FreeBytes).
+		sort.Slice(online, func(i, j int) bool {
+			iRec := ch.RecoveryNodes[online[i].ID]
+			jRec := ch.RecoveryNodes[online[j].ID]
+			if iRec != jRec {
+				return iRec
+			}
+			if online[i].FreeBytes != online[j].FreeBytes {
+				return online[i].FreeBytes < online[j].FreeBytes
+			}
+			if online[i].ChunkCount != online[j].ChunkCount {
+				return online[i].ChunkCount > online[j].ChunkCount
+			}
+			return online[i].ID > online[j].ID
+		})
+
+		remaining := len(online)
+		for _, victim := range online {
+			if remaining <= s.cfg.MaxReplicas || remaining <= s.cfg.MinReplicas {
+				break
+			}
+			if err := s.repo.RemoveChunkLocation(ctx, fileIDHash, ch.ChunkIndex, victim.ID); err != nil {
+				return needsRepair, err
+			}
+			remaining--
+
+			if hasMaint {
+				refs, rerr := s.repo.CountChunkRefsOnNode(ctx, victim.ID, ch.ChunkHash)
+				if rerr == nil && refs == 0 {
+					if derr := maint.DeleteChunk(ctx, victim.Address, ch.ChunkHash); derr != nil && s.logger != nil {
+						s.logger.Warn(ctx, "failed to delete trimmed excess chunk on storage node",
+							"nodeId", victim.ID, "chunkHash", ch.ChunkHash, "error", derr.Error(),
+						)
+					}
+				}
+			}
+			if s.logger != nil {
+				s.logger.Info(ctx, "rebalanced excess chunk replica",
+					"chunkIndex", ch.ChunkIndex,
+					"chunkHash", ch.ChunkHash,
+					"removedNode", victim.ID,
+					"wasRecovery", ch.RecoveryNodes[victim.ID],
+					"remainingReplicas", remaining,
+				)
+			}
+		}
+	}
+	return needsRepair, nil
 }
 
 // HandleFileHot transitions a newly hot file to UNDER_REPLICATED and triggers replica scale-up.
@@ -1141,6 +1443,12 @@ func (s *CoordinatorService) repairFile(ctx context.Context, fileIDHash string) 
 		return err
 	}
 
+	requiredTargets := rec.TargetReplicas
+	if requiredTargets < s.cfg.MinReplicas {
+		requiredTargets = s.cfg.MinReplicas
+	}
+	chunkSizes := manifestChunkSizes(rec.ManifestJSON)
+
 	complete := true
 	replicasAdded := 0
 
@@ -1154,7 +1462,7 @@ func (s *CoordinatorService) repairFile(ctx context.Context, fileIDHash string) 
 			}
 		}
 
-		need := rec.TargetReplicas - len(healthy)
+		need := requiredTargets - len(healthy)
 		if need <= 0 {
 			continue
 		}
@@ -1166,11 +1474,19 @@ func (s *CoordinatorService) repairFile(ctx context.Context, fileIDHash string) 
 			continue
 		}
 
+		var requiredBytes uint64
+		if sz := chunkSizes[ch.ChunkHash]; sz > 0 {
+			requiredBytes = uint64(sz)
+		}
+
 		for _, candidate := range liveAll {
 			if need <= 0 {
 				break
 			}
 			if _, exists := heldBy[candidate.ID]; exists {
+				continue
+			}
+			if requiredBytes > 0 && candidate.FreeBytes < requiredBytes {
 				continue
 			}
 
@@ -1198,6 +1514,7 @@ func (s *CoordinatorService) repairFile(ctx context.Context, fileIDHash string) 
 					ChunkIndex: ch.ChunkIndex,
 					ChunkHash:  ch.ChunkHash,
 					NodeID:     candidate.ID,
+					IsRecovery: true,
 				}); err != nil {
 					return err
 				}
@@ -1213,7 +1530,7 @@ func (s *CoordinatorService) repairFile(ctx context.Context, fileIDHash string) 
 		}
 	}
 
-	// HEALTHY strictly requires every chunk to have >= TargetReplicas live replicas.
+	// HEALTHY strictly requires every chunk to have >= requiredTargets live replicas.
 	// If too few live nodes exist, the file honestly remains UNDER_REPLICATED until more nodes join.
 	var finalState state.FileState
 	if complete {
@@ -1232,7 +1549,7 @@ func (s *CoordinatorService) repairFile(ctx context.Context, fileIDHash string) 
 		s.logger.Info(fileCtx, "file repair finished",
 			"healthState", string(finalState.Name()),
 			"replicasAdded", replicasAdded,
-			"targetReplicas", rec.TargetReplicas,
+			"targetReplicas", requiredTargets,
 		)
 	}
 	return nil

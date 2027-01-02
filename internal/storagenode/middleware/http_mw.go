@@ -190,6 +190,8 @@ func isStorageNodeRouteAllowed(method, path string, ctx context.Context) bool {
 		return protocol.HasAnyRole(ctx, protocol.RoleNode)
 	case path == "/gc":
 		return protocol.HasAnyRole(ctx, protocol.RoleNode, protocol.RoleAdmin)
+	case path == "/chunks/verify":
+		return protocol.HasAnyRole(ctx, protocol.RoleNode)
 	case strings.HasPrefix(path, "/chunks/"):
 		switch method {
 		case http.MethodGet, http.MethodHead:

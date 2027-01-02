@@ -1808,7 +1808,7 @@
         btn.disabled = true;
         btn.textContent = "Sweeping\u2026";
         try {
-          const resp = await apiFetch("/api/cluster/gc", { method: "POST" });
+          const resp = await apiFetch("/api/cluster/gc?force=true", { method: "POST" });
           if (resp.status === 401 || resp.status === 403) return;
           const data = await resp.json().catch(function () { return {}; });
           if (!resp.ok) {
@@ -1869,7 +1869,7 @@
               const cls = "node-card" + (n.nodeId === selectedNodeId ? " selected" : "");
               const dot = n.live ? '<span class="status-dot"></span>' : '<span class="status-dot err"></span>';
               const stBadge = n.live
-                ? '<span class="badge b-ok">ONLINE</span>'
+                ? (n.status === "SUSPECT" ? '<span class="badge b-warn">SUSPECT</span>' : '<span class="badge b-ok">ONLINE</span>')
                 : '<span class="badge b-error">OFFLINE</span>';
               return '<button type="button" class="' + cls + '" data-nid="' + esc(n.nodeId) + '">' +
                 '<div class="node-card-top">' +

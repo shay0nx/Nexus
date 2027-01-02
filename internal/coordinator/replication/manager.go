@@ -10,16 +10,18 @@ import (
 const defaultQueueSize = 256
 
 // [SADP: DIP]
-// Healer abstracts the repair operations invoked by Manager when NodeDown or FileHot events arrive.
+// Healer abstracts the repair and return-rebalancing operations invoked by Manager when
+// NodeDown, NodeRecovered, or FileHot events arrive.
 // Defining this interface here avoids an import cycle (service imports replication, never the reverse).
 type Healer interface {
 	HandleNodeDown(ctx context.Context, nodeID string) error
+	HandleNodeRecovered(ctx context.Context, nodeID string) error
 	HandleFileHot(ctx context.Context, fileIDHash string) error
 }
 
 // [SADP: Observer Pattern]
 // [SADP: SRP - Single Responsibility Principle]
-// Manager subscribes to NodeDown and FileHot events on the EventBus and dispatches them
+// Manager subscribes to NodeDown, NodeRecovered, and FileHot events on the EventBus and dispatches them
 // asynchronously to a single worker goroutine so Publish never blocks on network I/O.
 type Manager struct {
 	sub    events.Subscriber
@@ -41,7 +43,7 @@ func NewManager(sub events.Subscriber, healer Healer, logger *observability.Logg
 	}
 }
 
-// Start subscribes to TopicNodeDown and TopicFileHot and starts the background worker goroutine.
+// Start subscribes to TopicNodeDown, TopicNodeRecovered, and TopicFileHot and starts the background worker goroutine.
 // Unsubscribes and exits cleanly when ctx is canceled.
 func (m *Manager) Start(ctx context.Context) {
 	enqueue := func(evCtx context.Context, e events.Event) {
@@ -55,10 +57,12 @@ func (m *Manager) Start(ctx context.Context) {
 	}
 
 	unsubDown := m.sub.Subscribe(events.TopicNodeDown, enqueue)
+	unsubRecovered := m.sub.Subscribe(events.TopicNodeRecovered, enqueue)
 	unsubHot := m.sub.Subscribe(events.TopicFileHot, enqueue)
 
 	go func() {
 		defer unsubDown()
+		defer unsubRecovered()
 		defer unsubHot()
 
 		for {
@@ -82,6 +86,16 @@ func (m *Manager) process(parentCtx context.Context, ev events.Event) {
 		jobCtx := observability.ContextWithTraceID(parentCtx, traceID)
 		if err := m.healer.HandleNodeDown(jobCtx, e.NodeID); err != nil && m.logger != nil {
 			m.logger.Warn(jobCtx, "handle NodeDownEvent failed", "nodeId", e.NodeID, "error", err.Error())
+		}
+
+	case events.NodeRecoveredEvent:
+		traceID := e.TraceID
+		if traceID == "" {
+			traceID = observability.NewTraceID()
+		}
+		jobCtx := observability.ContextWithTraceID(parentCtx, traceID)
+		if err := m.healer.HandleNodeRecovered(jobCtx, e.NodeID); err != nil && m.logger != nil {
+			m.logger.Warn(jobCtx, "handle NodeRecoveredEvent failed", "nodeId", e.NodeID, "error", err.Error())
 		}
 
 	case events.FileHotEvent:

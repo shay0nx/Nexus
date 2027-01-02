@@ -419,4 +419,30 @@ func TestOrphanChunkGarbageCollectionEndToEnd(t *testing.T) {
 	if !bytes.Equal(got.Plaintext, keepBytes) {
 		t.Fatalf("keepFile plaintext mismatch after GC")
 	}
+
+	// 6. Verify immediate force GC (grace=0) reclaims a freshly deleted file without aging on disk.
+	forceBytes := []byte("freshly deleted file for force gc verification")
+	forcePath := filepath.Join(t.TempDir(), "force-gc.txt")
+	if err := os.WriteFile(forcePath, forceBytes, 0o600); err != nil {
+		t.Fatalf("write force-gc.txt: %v", err)
+	}
+	forceRes, err := up.Upload(context.Background(), forcePath)
+	if err != nil {
+		t.Fatalf("Upload force-gc.txt: %v", err)
+	}
+	if err := coordClient.DeleteFile(context.Background(), forceRes.FileIDHash); err != nil {
+		t.Fatalf("DeleteFile force-gc.txt: %v", err)
+	}
+	// Background default sweep still respects the 15-minute grace window.
+	if bgSweep, err := cluster.svc.SweepOrphanChunks(context.Background()); err != nil || bgSweep.DeletedChunks != 0 {
+		t.Fatalf("expected background GC to respect 15m grace window, got %+v err=%v", bgSweep, err)
+	}
+	// Force sweep (grace=0) immediately reclaims both freshly orphaned replicas.
+	forceSweep, err := cluster.svc.SweepOrphanChunksWithGrace(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("SweepOrphanChunksWithGrace(0): %v", err)
+	}
+	if forceSweep.DeletedChunks != 2 || forceSweep.ReclaimedBytes <= 0 || forceSweep.GracePeriod != 0 {
+		t.Fatalf("expected force GC to reclaim 2 fresh orphan replicas, got %+v", forceSweep)
+	}
 }

@@ -82,7 +82,10 @@ func (s *stubCoordinatorAPI) LookupSharedFile(_ context.Context, _, _ string) (s
 	return s.lookupView, s.lookupErr
 }
 func (s *stubCoordinatorAPI) SweepOrphanChunks(_ context.Context) (service.GCSummaryView, error) {
-	return service.GCSummaryView{}, nil
+	return service.GCSummaryView{GracePeriod: 15 * time.Minute}, nil
+}
+func (s *stubCoordinatorAPI) SweepOrphanChunksWithGrace(_ context.Context, grace time.Duration) (service.GCSummaryView, error) {
+	return service.GCSummaryView{NodesSwept: 1, DeletedChunks: 2, ReclaimedBytes: 2048, GracePeriod: grace}, nil
 }
 func (s *stubCoordinatorAPI) Status(_ context.Context) (service.StatusView, error) {
 	return service.StatusView{}, nil
@@ -403,6 +406,54 @@ func TestHandlerRBACAndOwnerIsolation(t *testing.T) {
 			mux.ServeHTTP(rec, req)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("%s %s: got %d, want %d (body=%s)", tc.method, tc.path, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestManualGCForceAndGraceParams(t *testing.T) {
+	secret := []byte("test-jwt-secret-32-bytes-minimum!!")
+	adminJWT := mintTestJWT(t, secret, "admin-1", "admin@test.local", auth.RoleAdmin)
+
+	h := New(
+		&stubCoordinatorAPI{},
+		nil,
+		WithAuth(coordmw.RequireAuth(staticVerifier{secret: secret}), coordmw.RequireNodeToken("node-tok")),
+	)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	cases := []struct {
+		name             string
+		url              string
+		wantStatus       int
+		wantGraceSeconds int64
+	}{
+		{"default grace 15m", "/api/gc", http.StatusOK, 900},
+		{"force=true immediate", "/api/gc?force=true", http.StatusOK, 0},
+		{"grace=0 immediate", "/api/gc?grace=0", http.StatusOK, 0},
+		{"grace=30s duration", "/api/gc?grace=30s", http.StatusOK, 30},
+		{"invalid negative grace", "/api/gc?grace=-5", http.StatusBadRequest, 0},
+		{"invalid malformed grace", "/api/gc?grace=abc", http.StatusBadRequest, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, tc.url, nil)
+			req.Header.Set("Authorization", "Bearer "+adminJWT)
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("POST %s: got %d, want %d (body=%s)", tc.url, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus == http.StatusOK {
+				var resp protocol.CoordinatorGCResponse
+				if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+					t.Fatalf("decode gc response: %v", err)
+				}
+				if resp.GraceSeconds != tc.wantGraceSeconds {
+					t.Fatalf("POST %s: GraceSeconds=%d, want %d", tc.url, resp.GraceSeconds, tc.wantGraceSeconds)
+				}
 			}
 		})
 	}

@@ -50,6 +50,7 @@ type CoordinatorAPI interface {
 	RevokeFileShare(ctx context.Context, ownerID, shareID string) error
 	LookupSharedFile(ctx context.Context, shareID, shareSecret string) (service.FileView, error)
 	SweepOrphanChunks(ctx context.Context) (service.GCSummaryView, error)
+	SweepOrphanChunksWithGrace(ctx context.Context, grace time.Duration) (service.GCSummaryView, error)
 	Status(ctx context.Context) (service.StatusView, error)
 	NodeChunks(ctx context.Context, nodeID string) (service.NodeChunksView, error)
 }
@@ -641,7 +642,27 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGC(w http.ResponseWriter, r *http.Request) {
-	summary, err := h.api.SweepOrphanChunks(r.Context())
+	q := r.URL.Query()
+	forceRaw := strings.ToLower(strings.TrimSpace(q.Get("force")))
+	graceRaw := strings.TrimSpace(q.Get("grace"))
+
+	var (
+		summary service.GCSummaryView
+		err     error
+	)
+	switch {
+	case forceRaw == "true" || forceRaw == "1":
+		summary, err = h.api.SweepOrphanChunksWithGrace(r.Context(), 0)
+	case graceRaw != "":
+		grace, parseErr := parseGraceParam(graceRaw)
+		if parseErr != nil {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "invalid grace parameter: expected non-negative seconds or Go duration (e.g. 0, 30, 5m)"})
+			return
+		}
+		summary, err = h.api.SweepOrphanChunksWithGrace(r.Context(), grace)
+	default:
+		summary, err = h.api.SweepOrphanChunks(r.Context())
+	}
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -652,6 +673,20 @@ func (h *Handler) handleGC(w http.ResponseWriter, r *http.Request) {
 		ReclaimedBytes: summary.ReclaimedBytes,
 		GraceSeconds:   int64(summary.GracePeriod.Seconds()),
 	})
+}
+
+func parseGraceParam(raw string) (time.Duration, error) {
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if secs < 0 {
+			return 0, service.ErrInvalidInput
+		}
+		return time.Duration(secs) * time.Second, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, service.ErrInvalidInput
+	}
+	return d, nil
 }
 
 func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
